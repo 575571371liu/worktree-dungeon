@@ -1,0 +1,34 @@
+{
+  "manifestVersion": 2,
+  "id": "worktree-dungeon",
+  "name": "Worktree Dungeon",
+  "version": "0.1.0",
+  "description": "Melvor-inspired idle skills, farming, and dungeon combat enhanced by Orca worktree focus auras.",
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "engines": { "orca": ">=1.4.248" },
+  "main": "src/worker/main.ts",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "panels": [
+      { "id": "dungeon", "title": "Worktree Dungeon", "icon": "zap", "entry": "src/panel/index.html" }
+    ],
+    "statusBarItems": [
+      { "id": "summary", "text": "WD · idle", "tooltip": "Worktree Dungeon" }
+    ],
+    "events": [
+      { "on": "workspace.created" },
+      { "on": "workspace.removed" },
+      { "on": "workspace.changed" },
+      { "on": "agent.status.changed" }
+    ],
+    "hooks": [
+      { "event": "agent.tool.after" }
+    ]
+  }
+}
