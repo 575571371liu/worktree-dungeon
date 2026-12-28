@@ -55,6 +55,15 @@ body {
   gap: 6px;
 }
 
+#slot-topbar,
+#slot-tabs,
+#slot-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
 .num {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;

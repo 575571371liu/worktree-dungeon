@@ -64,6 +64,19 @@ let toastTimer = null
 let toastText = ''
 let pingTimer = null
 
+// Persistent DOM slots + interaction guards so 1s progress ticks never close <select> menus or swallow clicks
+let slotTopbar = null
+let slotTabs = null
+let slotBody = null
+let slotToast = null
+let lastTopbarKey = ''
+let lastTabsHtml = ''
+let lastBodyHtml = ''
+let lastToastHtml = ''
+let pointerDownInBody = false
+let selectOpenInBody = false
+let pendingBodyRender = false
+
 function esc(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -1760,26 +1773,173 @@ function renderCampTab() {
   `
 }
 
-function render() {
+function ensureShell() {
+  if (slotTopbar && slotTopbar.isConnected) return
+  root.innerHTML =
+    '<div id="slot-topbar"></div><div id="slot-tabs"></div><div id="slot-body"></div><div id="slot-toast"></div>'
+  slotTopbar = document.getElementById('slot-topbar')
+  slotTabs = document.getElementById('slot-tabs')
+  slotBody = document.getElementById('slot-body')
+  slotToast = document.getElementById('slot-toast')
+  lastTopbarKey = ''
+  lastTabsHtml = ''
+  lastBodyHtml = ''
+  lastToastHtml = ''
+}
+
+function isBodyInteracting() {
+  if (pointerDownInBody || selectOpenInBody) return true
+  const active = document.activeElement
+  if (active && slotBody && slotBody.contains(active)) {
+    const tag = active.tagName
+    if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return true
+  }
+  return false
+}
+
+function updateTopbarSlot() {
+  const { player, aura, stats } = state
+  const ops = player.settings.opsDisguise
+  let statusText = t('待命', 'idle')
+  let pct = 0
+
+  if (player.sleeping) {
+    statusText = t('已休眠', 'paused')
+  } else if (player.action.kind === 'skill') {
+    const r = recipeById(player.action.recipeId)
+    if (r) {
+      const skillSpeedMap = {
+        mining: stats.miningSpeedMul,
+        smithing: stats.smithingSpeedMul,
+        alchemy: stats.alchemySpeedMul,
+        woodcutting: stats.woodcuttingSpeedMul,
+        fishing: stats.fishingSpeedMul
+      }
+      const skillSpeed = skillSpeedMap[player.action.skill] || 1
+      const effMs = Math.max(400, r.ms / Math.max(1, skillSpeed || 1))
+      pct = Math.min(100, Math.round((player.action.progressMs / effMs) * 100))
+      statusText = `${ops ? r.ops : r.name} ${pct}%`
+    }
+  } else if (player.action.kind === 'combat') {
+    const a = areaById(player.action.areaId)
+    statusText = a ? (ops ? a.ops : a.name) : t('战斗中', 'running')
+    pct = 100
+  }
+
+  const auraPct = Math.round(aura.speedBonus * 100)
+  const daoHeartPct = Math.round((stats.daoHeartBonus || 0) * 100)
+  const spiritPowerPct = Math.round((stats.spiritPowerBonus || 0) * 100)
+  const structuralKey = `${ops}|${player.sleeping}|${stats.realmTitle}|${auraPct}|${daoHeartPct}|${spiritPowerPct}`
+
+  // Fast in-place progress update when only percentage/status text changed (zero DOM replacement)
+  if (structuralKey === lastTopbarKey && slotTopbar.firstElementChild) {
+    const statusEl = slotTopbar.querySelector('.topbar-status')
+    const fillEl = slotTopbar.querySelector('.bar-fill')
+    if (statusEl && statusEl.textContent !== statusText) statusEl.textContent = statusText
+    if (fillEl) fillEl.style.width = `${pct}%`
+    return
+  }
+
+  lastTopbarKey = structuralKey
+  slotTopbar.innerHTML = renderTopbar()
+}
+
+function render(opts = {}) {
   if (!state) {
+    slotTopbar = null
+    slotTabs = null
+    slotBody = null
+    slotToast = null
     root.innerHTML = '<div class="empty-state">loading telemetry…</div>'
     return
   }
 
-  let body = ''
-  if (activeTab === 'hero') body = renderHeroTab()
-  else if (activeTab === 'skills') body = renderSkillsTab()
-  else if (activeTab === 'combat') body = renderCombatTab()
-  else if (activeTab === 'farm') body = renderFarmTab()
-  else body = renderCampTab()
+  ensureShell()
+  updateTopbarSlot()
 
-  root.innerHTML = `
-    ${renderTopbar()}
-    ${renderTabs()}
-    ${body}
-    ${toastText ? `<div class="toast">${esc(toastText)}</div>` : ''}
-  `
+  const nextTabsHtml = renderTabs()
+  if (nextTabsHtml !== lastTabsHtml) {
+    slotTabs.innerHTML = nextTabsHtml
+    lastTabsHtml = nextTabsHtml
+  }
+
+  const nextToastHtml = toastText ? `<div class="toast">${esc(toastText)}</div>` : ''
+  if (nextToastHtml !== lastToastHtml) {
+    slotToast.innerHTML = nextToastHtml
+    lastToastHtml = nextToastHtml
+  }
+
+  if (opts.fromSync && isBodyInteracting()) {
+    pendingBodyRender = true
+    return
+  }
+
+  pendingBodyRender = false
+  let nextBodyHtml = ''
+  if (activeTab === 'hero') nextBodyHtml = renderHeroTab()
+  else if (activeTab === 'skills') nextBodyHtml = renderSkillsTab()
+  else if (activeTab === 'combat') nextBodyHtml = renderCombatTab()
+  else if (activeTab === 'farm') nextBodyHtml = renderFarmTab()
+  else nextBodyHtml = renderCampTab()
+
+  if (nextBodyHtml !== lastBodyHtml) {
+    const prevLog = slotBody.querySelector('.log-list')
+    const prevLogScroll = prevLog ? prevLog.scrollTop : 0
+    slotBody.innerHTML = nextBodyHtml
+    lastBodyHtml = nextBodyHtml
+    if (prevLogScroll > 0) {
+      const nextLog = slotBody.querySelector('.log-list')
+      if (nextLog) nextLog.scrollTop = prevLogScroll
+    }
+  }
 }
+
+function flushPendingBodyRender() {
+  if (pendingBodyRender && state && !isBodyInteracting()) {
+    render()
+  }
+}
+
+root.addEventListener('pointerdown', (ev) => {
+  if (slotBody && slotBody.contains(ev.target)) {
+    pointerDownInBody = true
+    if (ev.target.closest('select')) {
+      selectOpenInBody = true
+    }
+  }
+})
+
+window.addEventListener('pointerup', () => {
+  if (!pointerDownInBody) return
+  pointerDownInBody = false
+  // Wait one tick so click handlers on the pressed button finish cleanly before flushing deferred DOM sync
+  setTimeout(flushPendingBodyRender, 0)
+})
+
+window.addEventListener('pointercancel', () => {
+  pointerDownInBody = false
+  selectOpenInBody = false
+  setTimeout(flushPendingBodyRender, 0)
+})
+
+root.addEventListener('focusout', (ev) => {
+  if (ev.target && ev.target.tagName === 'SELECT') {
+    selectOpenInBody = false
+    setTimeout(flushPendingBodyRender, 0)
+  }
+})
+
+root.addEventListener('keydown', (ev) => {
+  if (ev.target && ev.target.tagName === 'SELECT') {
+    if (ev.key === ' ' || ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      selectOpenInBody = true
+    } else if (ev.key === 'Escape') {
+      selectOpenInBody = false
+      ev.target.blur()
+      setTimeout(flushPendingBodyRender, 0)
+    }
+  }
+})
 
 root.addEventListener('change', (ev) => {
   const fileInput = ev.target.closest('input[data-save-import]')
@@ -1791,6 +1951,8 @@ root.addEventListener('change', (ev) => {
   const auxSel = ev.target.closest('select[data-aux-select]')
   if (auxSel) {
     selectedAux = auxSel.value
+    selectOpenInBody = false
+    auxSel.blur()
     render()
     return
   }
@@ -1798,6 +1960,9 @@ root.addEventListener('change', (ev) => {
   if (!sel) return
   const plotIdx = Number(sel.dataset.seedSelect)
   selectedSeeds[plotIdx] = sel.value
+  selectOpenInBody = false
+  sel.blur()
+  flushPendingBodyRender()
 })
 
 root.addEventListener('click', (ev) => {
@@ -2053,7 +2218,7 @@ async function boot() {
   if (orca?.plugin?.on) {
     orca.plugin.on('state.sync', (payload) => {
       state = payload
-      render()
+      render({ fromSync: true })
     })
   }
 
