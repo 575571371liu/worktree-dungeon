@@ -56,8 +56,10 @@ export const WEAPON_SERIES_META: Record<WeaponSeries, { zh: string; en: string }
 }
 
 export const WEAPONS: readonly WeaponDefinition[] = [
-  // === 1. 初始与常规/传说系列 (primal: 4, incl. starter_sword) ===
+  // === 1. 初始与常规/传说系列 (primal: 6, incl. starter weapons) ===
   { id: 'starter_sword', name: '练习剑', opsName: 'Training Sword', element: 'fire', kind: 'sword', series: 'primal', rarity: 'r', attack: 100, stats: { normal: .10 } },
+  { id: 'starter_staff', name: '练习法杖', opsName: 'Training Staff', element: 'water', kind: 'staff', series: 'primal', rarity: 'r', attack: 100, stats: { normal: .10 } },
+  { id: 'starter_bow', name: '练习短弓', opsName: 'Training Bow', element: 'wind', kind: 'bow', series: 'primal', rarity: 'r', attack: 100, stats: { normal: .10 } },
   { id: 'primal_spear', name: '传说长枪', opsName: 'Legend Spear', element: 'light', kind: 'spear', series: 'primal', rarity: 'ssr', attack: 175, stats: { normal: .15, highHp: .12 } },
   { id: 'primal_blade', name: '圣耀长剑', opsName: 'Radiant Blade', element: 'fire', kind: 'sword', series: 'primal', rarity: 'ssr', attack: 176, stats: { normal: .16, lowHp: .10, crit: .08 } },
   { id: 'primal_bow', name: '翠风长弓', opsName: 'Gale Legend Bow', element: 'wind', kind: 'bow', series: 'primal', rarity: 'ssr', attack: 174, stats: { normal: .15, double: .08, cap: .04 } },

@@ -2,6 +2,7 @@ import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { ELEMENT_META, ELEMENTS, TERMS, WEAPON_KIND_META, WEAPON_KINDS } from '../content/elements'
 import { WEAPON_SERIES_META, WEAPONS } from '../content/weapons'
 import { getProgression } from '../engine/progression'
+import { buildGridV2 } from '../engine/grid-v2'
 import { createSeededRng, DEFAULT_RNG_SEED } from '../engine/rng'
 import { ALLIES } from '../v2/content/allies'
 import { CLASSES } from '../v2/content/classes'
@@ -95,12 +96,44 @@ export class V2WorkerRuntime {
         aura
       }
     } catch {
-      return {
-        attack: 0, normal: 0, lord: 0, relic: 0, highHp: 0, lowHp: 0,
-        lowHpDefense: 0, elemental: 0, perTurn: 0, crit: 0, hp: 0, cap: 0,
-        trueDamage: 0, double: 0, triple: 0, echo: 0,
-        seraphicElements: [],
-        aura: { normal: 0, lord: 0, elemental: 0 }
+      const pre = this.state.roster.presets[this.state.roster.activePresetIndex]
+      const aura = { normal: 0, lord: 0, elemental: 0 }
+      const subWeapons = pre
+        ? pre.gridUids
+            .filter((u): u is string => typeof u === 'string' && u.length > 0)
+            .map((u) => this.state.roster.weapons.find((w) => w[0] === u))
+            .filter((w): w is typeof this.state.roster.weapons[number] => Boolean(w))
+        : []
+      try {
+        const grid = buildGridV2(subWeapons, aura)
+        return {
+          attack: Math.round(grid.attack),
+          normal: Number(grid.normal.toFixed(3)),
+          lord: Number(grid.lord.toFixed(3)),
+          relic: Number(grid.relic.toFixed(3)),
+          highHp: Number(grid.highHp.toFixed(3)),
+          lowHp: Number(grid.lowHp.toFixed(3)),
+          lowHpDefense: Number(grid.lowHpDefense.toFixed(3)),
+          elemental: Number(grid.elemental.toFixed(3)),
+          perTurn: Number(grid.perTurn.toFixed(3)),
+          crit: Number(grid.crit.toFixed(3)),
+          hp: Number(grid.hp.toFixed(3)),
+          cap: Number(grid.cap.toFixed(3)),
+          trueDamage: Math.round(grid.trueDamage),
+          double: Number(grid.double.toFixed(3)),
+          triple: Number(grid.triple.toFixed(3)),
+          echo: Number(grid.echo.toFixed(3)),
+          seraphicElements: grid.seraphicElements,
+          aura
+        }
+      } catch {
+        return {
+          attack: 0, normal: 0, lord: 0, relic: 0, highHp: 0, lowHp: 0,
+          lowHpDefense: 0, elemental: 0, perTurn: 0, crit: 0, hp: 0, cap: 0,
+          trueDamage: 0, double: 0, triple: 0, echo: 0,
+          seraphicElements: [],
+          aura
+        }
       }
     }
   }

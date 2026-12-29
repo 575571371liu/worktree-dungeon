@@ -54,15 +54,16 @@ function validatePreset(state: V2State, preset: V2Preset): void {
   ) {
     throw error('Invalid preset')
   }
-  if (!preset.mainhandUid) throw error('Invalid main weapon')
   const weaponIds = [preset.mainhandUid, ...preset.gridUids].filter((x): x is string => x !== null)
   if (new Set(weaponIds).size !== weaponIds.length) throw error('Invalid grid')
   for (const uid of weaponIds) {
     if (!state.roster.weapons.some((w) => w[0] === uid)) throw error('Weapon is not owned')
   }
-  const mainW = state.roster.weapons.find((w) => w[0] === preset.mainhandUid)!
-  if (!CLASS_BY_ID[preset.classId].weaponKinds.includes(WEAPON_BY_ID[mainW[1]].kind)) {
-    throw error('Invalid main weapon')
+  if (preset.mainhandUid) {
+    const mainW = state.roster.weapons.find((w) => w[0] === preset.mainhandUid)!
+    if (!CLASS_BY_ID[preset.classId].weaponKinds.includes(WEAPON_BY_ID[mainW[1]].kind)) {
+      throw error('Invalid main weapon')
+    }
   }
   const summonIds = [...preset.mainSummonIds, ...preset.subSummonIds].filter((x): x is string => x !== null)
   if (new Set(summonIds).size !== summonIds.length) throw error('Invalid preset')
@@ -180,9 +181,33 @@ export function dispatchV2Action(
       if (!Number.isInteger(action.index) || action.index < 0 || action.index >= 6) {
         throw error('Invalid preset')
       }
-      validatePreset(s, action.preset)
-      s.roster.presets[action.index] = clone(action.preset)
-      message = { zh: `已保存编成 ${action.index + 1}`, ops: `Saved preset ${action.index + 1}` }
+      const prevPreset = s.roster.presets[action.index]
+      const nextPreset = clone(action.preset)
+      let clearedIncompatibleMain = false
+      const classDef = nextPreset && typeof nextPreset === 'object' ? CLASS_BY_ID[nextPreset.classId] : null
+      if (classDef && prevPreset && nextPreset.classId !== prevPreset.classId && nextPreset.mainhandUid) {
+        const currentMain = s.roster.weapons.find((w) => w[0] === nextPreset.mainhandUid)
+        const currentDef = currentMain ? WEAPON_BY_ID[currentMain[1]] : null
+        if (!currentDef || !classDef.weaponKinds.includes(currentDef.kind)) {
+          nextPreset.mainhandUid = null
+          clearedIncompatibleMain = true
+        }
+      }
+      validatePreset(s, nextPreset)
+      s.roster.presets[action.index] = nextPreset
+      if (clearedIncompatibleMain && classDef) {
+        message = {
+          zh: `已切换为 ${classDef.name}，原主手已卸下，请在武器盘选择主手`,
+          ops: `Switched to ${classDef.opsName}; incompatible mainhand cleared`
+        }
+      } else if (classDef && prevPreset && nextPreset.classId !== prevPreset.classId) {
+        message = {
+          zh: `已切换职业为 ${classDef.name}`,
+          ops: `Switched class to ${classDef.opsName}`
+        }
+      } else {
+        message = { zh: `已保存编成 ${action.index + 1}`, ops: `Saved preset ${action.index + 1}` }
+      }
       break
     }
     case 'forge.star': {

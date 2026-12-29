@@ -11,7 +11,7 @@ import { pullGacha,pickGacha } from '../src/v2/engine/gacha'
 import { advanceFarm } from '../src/v2/engine/farm'
 import { workAura,addFocusMinutes,awardAgentChest,archiveFocus } from '../src/v2/engine/work-aura'
 import { resolveOffline } from '../src/v2/engine/offline'
-import { applyV2Action,stepV2Tick } from '../src/v2/engine/reducer'
+import { applyV2Action,dispatchV2Action,stepV2Tick } from '../src/v2/engine/reducer'
 import { CLASSES } from '../src/v2/content/classes'
 import { ALLIES, LEGENDARY_ALLIES, POOL_ALLIES } from '../src/v2/content/allies'
 import { PICK_IDS } from '../src/v2/content/gacha'
@@ -406,5 +406,32 @@ describe('hardcore balance',()=>{
    if(id==='tutorial'){assert.equal(s.battle.result,'won');assert.ok(s.battle.turn>=3 && s.battle.turn<=7);assert.equal(s.player.rank,1);assert.equal(s.player.classLevels.novice,1)}
    if(id==='lord'){assert.equal(s.battle.result,'won');assert.ok(s.battle.turn<=10)}
   }
+ })
+ test('switching class clears incompatible mainhand without touching 9 grid slots and keeps compatible mainhand',()=>{
+  let s=initial()
+  s.roster.weapons.push(['fire_st','lord2_fire_staff',0,1,null,0,null,null])
+  s.roster.presets[0].gridUids[0]='fire_st'
+  // 1. Warrior (sword) -> Mage (staff): incompatible mainhand cleared to null, 9 grid slots untouched!
+  const pre=JSON.parse(JSON.stringify(s.roster.presets[0]))
+  pre.classId='apprentice_mage'
+  const res=dispatchV2Action(s,{type:'preset.set',index:0,preset:pre},10)
+  assert.equal(res.state.roster.presets[0].classId,'apprentice_mage')
+  assert.equal(res.state.roster.presets[0].mainhandUid,null)
+  assert.equal(res.state.roster.presets[0].gridUids[0],'fire_st')
+  assert.ok(res.message.zh.includes('见习法师'))
+  assert.equal(/[\u4e00-\u9fff]/.test(res.message.ops),false)
+  // Cannot enter battle without equipping mainhand
+  assert.throws(()=>startRaidBattle(res.state.player,res.state.roster,res.state.battle,'tutorial',random,11))
+  // 2. Equip staff as mainhand (clearing it from sub slot) -> battle works
+  const preEquip=JSON.parse(JSON.stringify(res.state.roster.presets[0]))
+  preEquip.mainhandUid='fire_st'
+  preEquip.gridUids[0]=null
+  const resEquip=dispatchV2Action(res.state,{type:'preset.set',index:0,preset:preEquip},12)
+  assert.doesNotThrow(()=>startRaidBattle(resEquip.state.player,resEquip.state.roster,resEquip.state.battle,'tutorial',random,13))
+  // 3. Compatible switch: Mage (staff) -> Sage (staff) keeps mainhand intact
+  const preSage=JSON.parse(JSON.stringify(resEquip.state.roster.presets[0]))
+  preSage.classId='sage'
+  const resSage=dispatchV2Action(resEquip.state,{type:'preset.set',index:0,preset:preSage},14)
+  assert.equal(resSage.state.roster.presets[0].mainhandUid,'fire_st')
  })
 })

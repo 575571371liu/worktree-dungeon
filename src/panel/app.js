@@ -530,9 +530,19 @@ function renderGridTab() {
     const lv = p.classLevels?.[c.id] || 1
     const stageReq = Number(c.unlockStage) || 0
     const lockTag = stageReq > p.unlockedStage ? ` (S${stageReq})` : ''
+    const kindTag = (c.weaponKinds || []).map((k) => weaponKindLabel(k)).join('/')
     const doneTag = lv >= 20 ? ` ★${formatSharedBonus(c.shared, ops)}` : ''
-    return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`${labelOf(c, ops, c.id)} Lv.${lv}/20${lv < 20 ? ` (${p.classXp?.[c.id] || 0}/${Math.round(120 * Math.pow(Math.max(1, lv), 1.5))})` : ''}${lockTag}${doneTag}`)}</option>`
+    return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`${labelOf(c, ops, c.id)} [${kindTag}] Lv.${lv}/20${lockTag}${doneTag}`)}</option>`
   }).join('')
+  const curClassDef = byId(catalog?.classes, pre.classId)
+  const curClassSkillsHtml = (curClassDef?.skills || []).map((sk) =>
+    `<span class="skill-chip skill-${esc(sk.color)}"><span class="skill-chip-txt">${esc(labelOf(sk, ops, sk.id))}</span></span>`
+  ).join('')
+  const curMainWeapon = (r.weapons || []).find((w) => w[0] === pre.mainhandUid)
+  const curMainDef = curMainWeapon ? byId(catalog?.weapons, curMainWeapon[1]) : null
+  const heroLinkHint = curClassDef
+    ? `${t('主角属性随主手', 'Hero elem = Main')}: ${curMainDef ? esc(elementLabel(curMainDef.element)) : t('未装备主手', 'No mainhand')} · ${t('擅长武器', 'Kinds')}: ${esc((curClassDef.weaponKinds || []).map((k) => weaponKindLabel(k)).join('/'))}`
+    : ''
 
   const unlockedShared = (catalog?.classes || [])
     .filter((c) => (p.classLevels?.[c.id] || 0) >= 20)
@@ -567,11 +577,15 @@ function renderGridTab() {
     const isSelected = activeGridSlot === slotKey
     const elCls = def ? `el-${def.element}` : 'el-empty'
     if (!w || !def) {
+      const needKind = isMain && curClassDef?.weaponKinds?.length
+        ? curClassDef.weaponKinds.map((k) => weaponKindLabel(k)).join('/')
+        : ''
       return `
         <button class="wgrid-tile ${isMain ? 'wgrid-main' : ''} el-empty ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}">
           <div class="wgrid-top"><span class="muted mono">${esc(badgeText)}</span></div>
           <div class="wgrid-ico wgrid-ico-empty">+</div>
-          <div class="wgrid-name muted">${t('空槽', 'Empty')}</div>
+          <div class="wgrid-name muted">${isMain ? t('请装主手', 'Pick Main') : t('空槽', 'Empty')}</div>
+          ${needKind ? `<div class="wgrid-meta mono">[${esc(needKind)}]</div>` : ''}
         </button>`
     }
     const [, defId, star, slv] = w
@@ -702,7 +716,14 @@ function renderGridTab() {
       </div>
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('10槽武器盘', 'Weapon Grid (10)')}</span><span class="muted">${t('点格子换装', 'Click tile to equip')}</span></div>
+      <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span><span class="muted">${t('满级共享', 'Lv20')}: ${esc(sharedSummaryTxt)}</span></div>
+      <div class="slot-row"><span class="muted">${t('主角', 'Hero')}</span><select class="inp" data-preset="class">${classOpts}</select></div>
+      ${curClassSkillsHtml ? `<div class="skill-chip-row" style="margin:4px 0">${curClassSkillsHtml}</div>` : ''}
+      ${heroLinkHint ? `<div class="muted" style="margin-bottom:6px;font-size:11px">${heroLinkHint}</div>` : ''}
+      ${[0, 1, 2].map((i) => `<div class="slot-row"><span class="muted">${t('队友', 'Ally')} ${i + 1}</span><select class="inp" data-preset="ally" data-slot="${i}">${allyOptsFor(i)}</select></div>`).join('')}
+    </div>
+    <div class="card">
+      <div class="card-title"><span>${t('10槽武器盘', 'Weapon Grid (10)')}</span><span class="muted">${t('点格子换装 · 切职业清空冲突主手', 'Click tile · Clears conflicting main')}</span></div>
       <div class="wgrid-layout">
         <div class="wgrid-main-wrap">
           ${renderWeaponTile('main', t('主手', 'MAIN'), pre.mainhandUid, true)}
@@ -718,11 +739,6 @@ function renderGridTab() {
       <div class="grid-7">
         ${sevenFactors.map((f) => `<div class="stat-box"><div class="stat-label">${esc(f.lbl)}</div><div class="stat-val mono">${esc(f.val)}</div></div>`).join('')}
       </div>
-    </div>
-    <div class="card">
-      <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span><span class="muted">${t('满级共享', 'Lv20')}: ${esc(sharedSummaryTxt)}</span></div>
-      <div class="slot-row"><span class="muted">${t('主角', 'Hero')}</span><select class="inp" data-preset="class">${classOpts}</select></div>
-      ${[0, 1, 2].map((i) => `<div class="slot-row"><span class="muted">${t('队友', 'Ally')} ${i + 1}</span><select class="inp" data-preset="ally" data-slot="${i}">${allyOptsFor(i)}</select></div>`).join('')}
     </div>
     <div class="card">
       <div class="card-title"><span>${t('召唤配置', 'Summons (2+4)')}</span><span class="muted">${t('全部自有', 'Owned only')}</span></div>
@@ -1379,6 +1395,10 @@ document.addEventListener('change', async (ev) => {
       else if (kind === 'mainSummon') next.mainSummonIds[slot] = val
       else if (kind === 'subSummon') next.subSummonIds[slot] = val
     })
+    if (kind === 'class' && !activePreset()?.mainhandUid) {
+      activeGridSlot = 'main'
+      render(true)
+    }
   }
 })
 

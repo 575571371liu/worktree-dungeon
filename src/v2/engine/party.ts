@@ -7,7 +7,8 @@ import { SUMMON_BY_ID } from '../content/summons'
 import type { V2PlayerState,V2RosterState,V2UnitRuntime } from '../protocol'
 export function buildParty(player:V2PlayerState, roster:V2RosterState): { units:V2UnitRuntime[]; grid:GridV2; aura:GridAura } {
  const preset=roster.presets[roster.activePresetIndex]
- if (!preset || !CLASS_BY_ID[preset.classId] || !preset.mainhandUid || preset.gridUids.length!==9 || preset.mainSummonIds.length!==2 || preset.subSummonIds.length!==4 || preset.allyIds.length!==3) throw error('Invalid preset')
+ if (!preset || !CLASS_BY_ID[preset.classId] || preset.gridUids.length!==9 || preset.mainSummonIds.length!==2 || preset.subSummonIds.length!==4 || preset.allyIds.length!==3) throw error('Invalid preset')
+ if (!preset.mainhandUid) throw error('Main weapon required')
  const summonIds=[...preset.mainSummonIds,...preset.subSummonIds].filter((x):x is string=>x!==null);if(new Set(summonIds).size!==summonIds.length)throw error('Invalid preset')
  const ids=[preset.mainhandUid,...preset.gridUids].filter((x):x is string=>x!==null)
  if (ids.length>10 || new Set(ids).size!==ids.length) throw error('Invalid grid')

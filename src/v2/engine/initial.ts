@@ -43,7 +43,11 @@ export function createV2State(now: number, seed: number): V2State {
     },
     roster: {
       schemaVersion: 2,
-      weapons: [['starter_1', 'starter_sword', 0, 1, null, 0, null, null]],
+      weapons: [
+        ['starter_1', 'starter_sword', 0, 1, null, 0, null, null],
+        ['starter_2', 'starter_staff', 0, 1, null, 0, null, null],
+        ['starter_3', 'starter_bow', 0, 1, null, 0, null, null]
+      ],
       presets: Array.from({ length: 6 }, (_, i) => preset(i)),
       activePresetIndex: 0,
       allies: [
@@ -80,7 +84,7 @@ export function createV2State(now: number, seed: number): V2State {
       schemaVersion: 2,
       records: [],
       codex: {
-        weapons: ['starter_sword'],
+        weapons: ['starter_sword', 'starter_staff', 'starter_bow'],
         allies: ['aria', 'borin', 'celia'],
         summons: [],
         bosses: []

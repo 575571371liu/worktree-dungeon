@@ -567,6 +567,7 @@ export function stepBattleTick(
   let r = copy(roster)
   let b = copy(battle)
   if (!b.faEnabled || p.sleeping || !b.activeRaidId || dtMs <= 0) return { player: p, roster: r, battle: b }
+  if (!r.presets[r.activePresetIndex]?.mainhandUid) return { player: p, roster: r, battle: b }
   let time = dtMs
   let steps = 0
   const interval = Math.max(800, Math.round(2000 / (1 + Math.max(0, auraSpeedBonus))))
