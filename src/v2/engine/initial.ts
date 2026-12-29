@@ -34,7 +34,8 @@ export function createV2State(now: number, seed: number): V2State {
         opsDisguise: false,
         autoSalvageTier: 'off',
         holdOugi: false,
-        faEnabled: true
+        faEnabled: true,
+        battleSpeed: 1
       },
       sleeping: false,
       unlockedStage: 0,

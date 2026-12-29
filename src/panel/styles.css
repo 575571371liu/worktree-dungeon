@@ -15,10 +15,10 @@
   --bad-bg: #fee2e2;
   --info-bg: #e0f2fe;
   --info-fg: #0369a1;
-  --skill-red: #dc2626;
-  --skill-yellow: #ca8a04;
-  --skill-blue: #2563eb;
-  --skill-green: #16a34a;
+  --skill-red: #b94a48;
+  --skill-yellow: #b0892b;
+  --skill-blue: #3b6ea5;
+  --skill-green: #2f855a;
   --bar-track: #dde3ec;
 }
 
@@ -39,10 +39,10 @@ html.dark {
   --bad-bg: #3d181b;
   --info-bg: #102a43;
   --info-fg: #7dd3fc;
-  --skill-red: #ef4444;
-  --skill-yellow: #eab308;
-  --skill-blue: #3b82f6;
-  --skill-green: #22c55e;
+  --skill-red: #c96464;
+  --skill-yellow: #c49b45;
+  --skill-blue: #5889c4;
+  --skill-green: #4b9c73;
   --bar-track: #263244;
 }
 
@@ -215,12 +215,12 @@ html.dark body.ops-mode {
   background: var(--info-bg);
 }
 
-.wgrid-tile.el-fire { border-top-color: #dc2626; }
-.wgrid-tile.el-water { border-top-color: #2563eb; }
-.wgrid-tile.el-earth { border-top-color: #d97706; }
-.wgrid-tile.el-wind { border-top-color: #16a34a; }
-.wgrid-tile.el-light { border-top-color: #eab308; }
-.wgrid-tile.el-dark { border-top-color: #7c3aed; }
+.wgrid-tile.el-fire { border-top-color: #b94a48; }
+.wgrid-tile.el-water { border-top-color: #3b6ea5; }
+.wgrid-tile.el-earth { border-top-color: #b0892b; }
+.wgrid-tile.el-wind { border-top-color: #2f855a; }
+.wgrid-tile.el-light { border-top-color: #bfa14a; }
+.wgrid-tile.el-dark { border-top-color: #7c5fa8; }
 .wgrid-tile.el-empty { border-top-style: dashed; border-top-width: 1px; opacity: 0.78; }
 
 body.ops-mode .wgrid-tile {
@@ -291,12 +291,12 @@ body.ops-mode .sprite-img {
   background: var(--surface-2);
 }
 
-.unit-card.el-fire { border-left-color: #dc2626; }
-.unit-card.el-water { border-left-color: #2563eb; }
-.unit-card.el-earth { border-left-color: #d97706; }
-.unit-card.el-wind { border-left-color: #16a34a; }
-.unit-card.el-light { border-left-color: #eab308; }
-.unit-card.el-dark { border-left-color: #7c3aed; }
+.unit-card.el-fire { border-left-color: #b94a48; }
+.unit-card.el-water { border-left-color: #3b6ea5; }
+.unit-card.el-earth { border-left-color: #b0892b; }
+.unit-card.el-wind { border-left-color: #2f855a; }
+.unit-card.el-light { border-left-color: #bfa14a; }
+.unit-card.el-dark { border-left-color: #7c5fa8; }
 .unit-card.unit-dead { opacity: 0.52; }
 
 body.ops-mode .unit-card {
@@ -841,11 +841,6 @@ button.btn-turn {
   color: var(--primary-fg);
   border-color: var(--primary);
 }
-
-button.skill-red { background: var(--skill-red); color: #fff; border-color: var(--skill-red); }
-button.skill-yellow { background: var(--skill-yellow); color: #111; border-color: var(--skill-yellow); }
-button.skill-blue { background: var(--skill-blue); color: #fff; border-color: var(--skill-blue); }
-button.skill-green { background: var(--skill-green); color: #fff; border-color: var(--skill-green); }
 
 select.inp {
   max-width: 100%;

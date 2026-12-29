@@ -561,7 +561,8 @@ export function executeBattleTurn(
 
   if (boss.hp <= 0) {
     b.result = 'won'
-    b.respawnMs = 1500
+    const spd = p.settings.battleSpeed === 3 ? 3 : p.settings.battleSpeed === 2 ? 2 : 1
+    b.respawnMs = Math.max(250, Math.round(1000 / spd))
     b.raidClears[raid.id] = (b.raidClears[raid.id] ?? 0) + 1
     const activeClassId = r.presets[r.activePresetIndex]?.classId
     grantPlayerAndClassXp(p, activeClassId && CLASS_BY_ID[activeClassId] ? activeClassId : undefined, raid.xp)
@@ -634,7 +635,8 @@ export function executeBattleTurn(
     updateRaidProgress(p, b.raidClears)
   } else if (b.units.every((u) => u.hp <= 0)) {
     b.result = 'lost'
-    b.respawnMs = 1500
+    const spd = p.settings.battleSpeed === 3 ? 3 : p.settings.battleSpeed === 2 ? 2 : 1
+    b.respawnMs = Math.max(250, Math.round(1000 / spd))
     pushBattleLog(b, now, `队伍战败，正在重整`, `Party wiped, regrouping`, 'bad')
   }
   return { player: p, roster: r, battle: b }
@@ -718,9 +720,10 @@ export function stepBattleTick(
   if (!r.presets[r.activePresetIndex]?.mainhandUid) return { player: p, roster: r, battle: b }
   let time = dtMs
   let steps = 0
-  const speedScale = 1 + Math.max(0, auraSpeedBonus)
-  const skillStepMs = Math.max(250, Math.round(500 / speedScale))
-  const attackStepMs = Math.max(600, Math.round(1200 / speedScale))
+  const battleSpeed = p.settings.battleSpeed === 3 ? 3 : p.settings.battleSpeed === 2 ? 2 : 1
+  const speedScale = (1 + Math.max(0, auraSpeedBonus)) * battleSpeed
+  const skillStepMs = Math.max(100, Math.round(400 / speedScale))
+  const attackStepMs = Math.max(240, Math.round(950 / speedScale))
   while (time > 0 && steps++ < 10000) {
     if (b.result) {
       const used = Math.min(time, b.respawnMs)

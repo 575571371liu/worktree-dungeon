@@ -151,7 +151,11 @@ function normalizePlayer(raw: Record<string, unknown>, base: V2PlayerState, now:
           ? settingsRaw.autoSalvageTier
           : 'off',
       holdOugi: typeof settingsRaw.holdOugi === 'boolean' ? settingsRaw.holdOugi : base.settings.holdOugi,
-      faEnabled: typeof settingsRaw.faEnabled === 'boolean' ? settingsRaw.faEnabled : base.settings.faEnabled
+      faEnabled: typeof settingsRaw.faEnabled === 'boolean' ? settingsRaw.faEnabled : base.settings.faEnabled,
+      battleSpeed:
+        settingsRaw.battleSpeed === 2 || settingsRaw.battleSpeed === 3
+          ? settingsRaw.battleSpeed
+          : 1
     },
     sleeping: typeof raw.sleeping === 'boolean' ? raw.sleeping : false,
     unlockedStage: isFiniteNonNegative(raw.unlockedStage) ? Math.min(6, Math.floor(raw.unlockedStage)) : 0,

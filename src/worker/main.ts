@@ -28,7 +28,8 @@ import {
 } from './persistence'
 import { WorkspaceKeyResolver } from './workspace-resolver'
 
-const TICK_INTERVAL_MS = 500
+const TICK_INTERVAL_COMBAT_MS = 200
+const TICK_INTERVAL_IDLE_MS = 1000
 const OFFLINE_MIN_MS = 5000
 const TOOL_HOOK_COOLDOWN_MS = 5000
 const FOCUS_MINUTE_MS = 60_000
@@ -50,6 +51,7 @@ export class V2WorkerRuntime {
   private readonly persistence: V2PersistenceManager
   private readonly resolver = new WorkspaceKeyResolver()
   private tickTimer: ReturnType<typeof setInterval> | null = null
+  private tickIntervalMs = 0
   private lastTickAt = Date.now()
   private focusAccumMs = 0
   private lastToolAt = 0
@@ -257,15 +259,28 @@ export class V2WorkerRuntime {
     }
   }
 
+  private desiredTickIntervalMs(): number {
+    if (this.state.battle.activeRaidId && this.state.battle.faEnabled) {
+      return TICK_INTERVAL_COMBAT_MS
+    }
+    return TICK_INTERVAL_IDLE_MS
+  }
+
   private restartTimer(): void {
+    const nextMs = this.desiredTickIntervalMs()
+    if (this.tickTimer && this.tickIntervalMs === nextMs && !this.disposed && !this.state.player.sleeping) {
+      return
+    }
     if (this.tickTimer) {
       clearInterval(this.tickTimer)
       this.tickTimer = null
+      this.tickIntervalMs = 0
     }
     if (this.disposed || this.state.player.sleeping) return
+    this.tickIntervalMs = nextMs
     this.tickTimer = setInterval(() => {
       void this.onTick()
-    }, TICK_INTERVAL_MS)
+    }, nextMs)
   }
 
   async onTick(now: number = Date.now()): Promise<void> {
@@ -488,6 +503,7 @@ export class V2WorkerRuntime {
           }
         }
         await this.persistence.flushNow(this.state, now)
+        this.restartTimer()
         await this.updateStatusBar()
         this.broadcastState()
         const msg = this.state.player.settings.opsDisguise ? result.message.ops : result.message.zh

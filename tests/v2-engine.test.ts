@@ -437,8 +437,8 @@ describe('hardcore balance',()=>{
  test('full auto steps skills sequentially one by one along action timeline before attack',()=>{
   let s=started('lord')
   s.battle.faEnabled=true
-  // Step 1 (500ms): only unit #1 skill #1 (novice 重击) fires
-  let out=stepBattleTick(s.player,s.roster,s.battle,500,0,random,1)
+  // Step 1 (400ms at 1x): only unit #1 skill #1 (novice 重击) fires
+  let out=stepBattleTick(s.player,s.roster,s.battle,400,0,random,1)
   assert.equal(out.battle.turn,1)
   assert.equal(out.battle.lastAction?.kind,'skill')
   assert.equal(out.battle.lastAction?.unitIndex,0)
@@ -448,11 +448,16 @@ describe('hardcore balance',()=>{
   assert.ok(out.battle.units[0].skillCds[0]>0)
   assert.equal(out.battle.units[0].skillCds[1],0)
   assert.equal(out.battle.units[1].skillCds[0],0)
-  // Step 2 (500ms): unit #1 skill #2 (鼓舞) fires next
-  out=stepBattleTick(out.player,out.roster,out.battle,500,0,random,2)
+  // Step 2 (400ms at 1x): unit #1 skill #2 (鼓舞) fires next
+  out=stepBattleTick(out.player,out.roster,out.battle,400,0,random,2)
   assert.equal(out.battle.lastAction?.unitIndex,0)
   assert.equal(out.battle.lastAction?.skillIndex,1)
   assert.ok(out.battle.units[0].skillCds[1]>0)
   assert.equal(out.battle.units[1].skillCds[0],0)
+  // 2x speed cuts step interval in half (200ms fires skill #3 cleanly)
+  out.player.settings.battleSpeed=2
+  out=stepBattleTick(out.player,out.roster,out.battle,200,0,random,3)
+  assert.equal(out.battle.lastAction?.unitIndex,0)
+  assert.equal(out.battle.lastAction?.skillIndex,2)
  })
 })
