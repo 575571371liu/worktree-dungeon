@@ -48,11 +48,37 @@ let gridPickerElement = 'all'
 
 let pointerDownInBody = false
 let selectFocused = false
-let lastTopbarHtml = ''
+let lastInteractAt = 0
+let lastTopbarStruct = ''
 let lastTabsHtml = ''
 let lastBodyHtml = ''
+let lastBattleStructKey = ''
+let lastForgeStructKey = ''
 let toastTimer = null
 let toastData = null
+
+const spriteStatus = new Map()
+function spriteHtml(src, cls) {
+  if (opsMode()) return ''
+  const st = spriteStatus.get(src)
+  if (st === 'ok') return `<img class="sprite-img ${cls}" src="${esc(src)}" alt="">`
+  if (st === 'missing' || st === 'loading') return ''
+  spriteStatus.set(src, 'loading')
+  if (typeof Image !== 'undefined') {
+    const probe = new Image()
+    probe.onload = () => {
+      spriteStatus.set(src, 'ok')
+      render(true)
+    }
+    probe.onerror = () => {
+      spriteStatus.set(src, 'missing')
+    }
+    probe.src = src
+  } else {
+    spriteStatus.set(src, 'missing')
+  }
+  return ''
+}
 
 async function request(name, input) {
   if (!orca?.host?.call) return Promise.reject(new Error('Orca host unavailable'))
@@ -215,21 +241,32 @@ function renderTopbar() {
   const ops = opsMode()
   const auraPct = Math.round((state.aura || 0) * 100)
   const raidName = b.activeRaidId ? raidLabel(b.activeRaidId) : t('待命', 'Idle')
-  const html = `
-    <div class="topbar-info">
-      <span class="badge badge-info mono" title="${t('经验', 'XP')}: ${p.xp} / ${Math.round(400 * Math.pow(Math.max(1, p.rank), 1.65))}">Lv.${p.rank} · S${p.unlockedStage}</span>
-      <span class="badge">${esc(raidName)}${b.activeRaidId ? ` T${b.turn}` : ''}</span>
-      <span class="badge badge-good">${t('专注', 'Aura')} +${auraPct}%</span>
-      <span class="badge badge-warn mono">${p.focusChests}${t('匣', 'q')}</span>
-    </div>
-    <div class="topbar-actions">
-      <button class="btn btn-sm ${ops ? 'btn-active' : ''}" data-act="toggle-ops">${ops ? 'Ops:ON' : t('伪装', 'Ops')}</button>
-      <button class="btn btn-sm ${p.sleeping ? 'btn-active' : ''}" data-act="toggle-sleep">${p.sleeping ? t('唤醒', 'Wake') : t('休眠', 'Sleep')}</button>
-    </div>`
-  if (html !== lastTopbarHtml) {
-    lastTopbarHtml = html
-    slotTopbar.innerHTML = html
+  const structKey = `${ops ? 1 : 0}|${p.sleeping ? 1 : 0}`
+  if (structKey !== lastTopbarStruct || !slotTopbar.querySelector('[data-tb="rank"]')) {
+    lastTopbarStruct = structKey
+    slotTopbar.innerHTML = `
+      <div class="topbar-info">
+        <span class="badge badge-info mono" data-tb="rank"></span>
+        <span class="badge" data-tb="raid"></span>
+        <span class="badge badge-good" data-tb="aura"></span>
+        <span class="badge badge-warn mono" data-tb="chests"></span>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-sm ${ops ? 'btn-active' : ''}" data-act="toggle-ops">${ops ? 'Ops:ON' : t('伪装', 'Ops')}</button>
+        <button class="btn btn-sm ${p.sleeping ? 'btn-active' : ''}" data-act="toggle-sleep">${p.sleeping ? t('唤醒', 'Wake') : t('休眠', 'Sleep')}</button>
+      </div>`
   }
+  const rankEl = slotTopbar.querySelector('[data-tb="rank"]')
+  const raidEl = slotTopbar.querySelector('[data-tb="raid"]')
+  const auraEl = slotTopbar.querySelector('[data-tb="aura"]')
+  const chestEl = slotTopbar.querySelector('[data-tb="chests"]')
+  if (rankEl) {
+    rankEl.textContent = `Lv.${p.rank} · S${p.unlockedStage}`
+    rankEl.title = `${t('经验', 'XP')}: ${p.xp} / ${Math.round(400 * Math.pow(Math.max(1, p.rank), 1.65))}`
+  }
+  if (raidEl) raidEl.textContent = `${raidName}${b.activeRaidId ? ` T${b.turn}` : ''}`
+  if (auraEl) auraEl.textContent = `${t('专注', 'Aura')} +${auraPct}%`
+  if (chestEl) chestEl.textContent = `${p.focusChests}${t('匣', 'q')}`
 }
 
 function renderTabs() {
@@ -296,7 +333,7 @@ function renderBattleTab() {
       ].filter(Boolean)
     : []
 
-  const statusSlotHtml = b.pendingOmen
+  const statusSlotMeta = b.pendingOmen
     ? (() => {
         const ruleMeta = OMEN_RULE_LABELS[b.pendingOmen.cancelRule.kind]
         const ruleName = ruleMeta ? (ops ? ruleMeta.ops : ruleMeta.zh) : b.pendingOmen.cancelRule.kind
@@ -307,26 +344,36 @@ function renderBattleTab() {
               t('强力攻击', 'Heavy load')
             )
           : t('强力攻击', 'Heavy load')
-        return `<div class="boss-status-slot boss-status-omen">${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : ''}${esc(omenName)} · ${t('解除', 'Cancel')}: ${esc(ruleName)} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})</div>`
+        return {
+          cls: 'boss-status-slot boss-status-omen',
+          text: `${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : ''}${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
+        }
       })()
     : b.result
-      ? `<div class="boss-status-slot boss-status-result">${b.result === 'won' ? t('已胜利，准备下一轮…', 'Cleared, restarting…') : t('战败重整中…', 'Wiped, regrouping…')}</div>`
-      : `<div class="boss-status-slot boss-status-idle">${t('交战中 · 正常攻击阶段', 'Engaged · Normal phase')}</div>`
+      ? {
+          cls: 'boss-status-slot boss-status-result',
+          text: b.result === 'won' ? t('已胜利，准备下一轮…', 'Cleared, restarting…') : t('战败重整中…', 'Wiped, regrouping…')
+        }
+      : {
+          cls: 'boss-status-slot boss-status-idle',
+          text: t('交战中 · 正常攻击阶段', 'Engaged · Normal phase')
+        }
+  const statusSlotHtml = `<div class="${statusSlotMeta.cls}" data-live="boss-status">${esc(statusSlotMeta.text)}</div>`
 
   const bossCard = boss
     ? `
       <div class="card">
         <div class="boss-head">
-          <img class="sprite-img sprite-boss" src="assets/bosses/${esc(b.activeRaidId)}.png" alt="" loading="lazy" onerror="this.style.display='none'">
+          ${spriteHtml(`assets/bosses/${b.activeRaidId}.png`, 'sprite-boss')}
           <div style="min-width:0;flex:1">
             <div class="row-between">
               <div class="ellipsis"><strong>${esc(labelOf(bossRaid, ops, b.activeRaidId))}${bossRaid?.endless ? ` L${curLayer}` : ''}</strong> <span class="badge">${esc(elementLabel(boss.element))}</span></div>
-              <div class="mono nowrap">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
+              <div class="mono nowrap" data-live="boss-hp-txt">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
             </div>
-            <div class="bar" style="margin:5px 0"><div class="bar-fill bar-boss" style="width:${bossHpPct}%"></div></div>
+            <div class="bar" style="margin:5px 0"><div class="bar-fill bar-boss" data-live="boss-hp-bar" style="width:${bossHpPct}%"></div></div>
             <div class="row-between" style="gap:8px">
-              <div class="pips nowrap">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
-              <div class="muted ellipsis">${bossBuffs.length ? esc(bossBuffs.join(' · ')) : t('无状态', 'No effects')}</div>
+              <div class="pips nowrap" data-live="boss-pips">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
+              <div class="muted ellipsis" data-live="boss-buffs">${bossBuffs.length ? esc(bossBuffs.join(' · ')) : t('无状态', 'No effects')}</div>
             </div>
           </div>
         </div>
@@ -342,13 +389,13 @@ function renderBattleTab() {
       <div class="row">
         <button class="btn btn-sm ${b.faEnabled ? 'btn-active' : ''}" data-act="toggle-fa">FA: ${b.faEnabled ? t('开', 'ON') : t('关', 'OFF')}</button>
         <button class="btn btn-sm ${b.holdOugi ? 'btn-active' : ''}" data-act="toggle-hold">${b.holdOugi ? t('必杀: 留槽', 'Burst: Hold') : t('必杀: 自动', 'Burst: Auto')}</button>
-        <button class="btn btn-sm ${b.guardAllQueued ? 'btn-active' : ''}" data-act="guard-all" ${!boss || b.result ? 'disabled' : ''}>${t('全队防御', 'Guard All')}</button>
+        <button class="btn btn-sm ${b.guardAllQueued ? 'btn-active' : ''}" data-act="guard-all" data-live="guard-all-btn" ${!boss || b.result ? 'disabled' : ''}>${t('全队防御', 'Guard All')}</button>
       </div>
     </div>`
 
   const greenTargetBtns = (b.units || []).map((u, idx) => {
     const dis = !boss || b.result || b.potionsLeft.green <= 0 || boss.noPotion > 0 || u.hp <= 0 || u.hp >= u.maxHp
-    return `<button class="btn btn-sm" data-act="potion-green-unit" data-unit="${idx}" ${dis ? 'disabled' : ''}>${esc(unitDisplayName(u, idx))}</button>`
+    return `<button class="btn btn-sm" data-act="potion-green-unit" data-unit="${idx}" data-live="cons-green-u-${idx}" ${dis ? 'disabled' : ''}>${esc(unitDisplayName(u, idx))}</button>`
   }).join('')
 
   const farmSummary = (p.farm || []).reduce((acc, plot) => {
@@ -363,16 +410,16 @@ function renderBattleTab() {
     <div class="card">
       <div class="card-title">
         <span>${t('消耗品栏', 'Consumables')}</span>
-        <span class="muted mono">${boss?.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}T` : `${t('库存', 'Stock')} ${p.potionPool.green}/${p.potionPool.blue}`}</span>
+        <span class="muted mono" data-live="cons-stock">${boss?.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}T` : `${t('库存', 'Stock')} ${p.potionPool.green}/${p.potionPool.blue}`}</span>
       </div>
       <div class="row-between" style="margin-bottom:5px">
-        <span><strong>${t('绿药 (单体+50%)', 'Green (+50% 1)')}</strong> <span class="muted mono">${b.potionsLeft.green}/2</span></span>
-        <button class="btn btn-sm" data-act="potion-green" ${greenDisabled ? 'disabled' : ''}>${t('急救最低血', 'Heal Lowest')}</button>
+        <span><strong>${t('绿药 (单体+50%)', 'Green (+50% 1)')}</strong> <span class="muted mono" data-live="cons-green-left">${b.potionsLeft.green}/2</span></span>
+        <button class="btn btn-sm" data-act="potion-green" data-live="cons-green-btn" ${greenDisabled ? 'disabled' : ''}>${t('急救最低血', 'Heal Lowest')}</button>
       </div>
       ${b.units?.length ? `<div class="row" style="margin-bottom:6px">${greenTargetBtns}</div>` : ''}
       <div class="row-between">
-        <span><strong>${t('蓝药 (全队+40%)', 'Blue (+40% All)')}</strong> <span class="muted mono">${b.potionsLeft.blue}/1</span></span>
-        <button class="btn btn-sm" data-act="potion-blue" ${blueDisabled ? 'disabled' : ''}>${t('全队治疗', 'Heal Squad')}</button>
+        <span><strong>${t('蓝药 (全队+40%)', 'Blue (+40% All)')}</strong> <span class="muted mono" data-live="cons-blue-left">${b.potionsLeft.blue}/1</span></span>
+        <button class="btn btn-sm" data-act="potion-blue" data-live="cons-blue-btn" ${blueDisabled ? 'disabled' : ''}>${t('全队治疗', 'Heal Squad')}</button>
       </div>
       ${farmText ? `<div class="muted ellipsis" style="margin-top:5px">${t('后台补给', 'Auto Supply')}: ${esc(farmText)}</div>` : ''}
     </div>`
@@ -391,14 +438,14 @@ function renderBattleTab() {
       const cdBadge = cd > 0 ? `${cd}` : ''
       const title = `${skName}${cd > 0 ? ` (${t('冷却', 'CD')} ${cd}T)` : ` (${t('就绪', 'Ready')})`}`
       if (canManual) {
-        return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" ${cd > 0 ? 'disabled' : ''} title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span>${cdBadge ? `<span class="skill-chip-cd mono">${cdBadge}</span>` : ''}</button>`
+        return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" ${cd > 0 ? 'disabled' : ''} title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
       }
-      return `<span class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span>${cdBadge ? `<span class="skill-chip-cd mono">${cdBadge}</span>` : ''}</span>`
+      return `<span class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></span>`
     }).join('')
 
     const guardBtnHtml = canManual
       ? `<button class="btn btn-xs ${u.guard ? 'btn-active' : ''}" data-act="guard-unit" data-unit="${idx}">${u.guard ? t('已防', 'GRD') : t('防', 'Guard')}</button>`
-      : `<span class="mono muted" style="font-size:10px">${hpRatio}%</span>`
+      : `<span class="mono muted" data-live="u-hp-pct-${idx}" style="font-size:10px">${hpRatio}%</span>`
 
     const tags = [
       u.guard ? t('防御', 'GRD') : '',
@@ -412,10 +459,10 @@ function renderBattleTab() {
     const chargeText = u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`
 
     return `
-      <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''}">
+      <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''}" data-live="u-card-${idx}">
         <div class="unit-card-head">
           <div class="ellipsis unit-name-wrap">
-            <img class="sprite-img sprite-unit" src="assets/${idx === 0 ? 'classes' : 'allies'}/${esc(u.id)}.png" alt="" loading="lazy" onerror="this.style.display='none'">
+            ${spriteHtml(`assets/${idx === 0 ? 'classes' : 'allies'}/${u.id}.png`, 'sprite-unit')}
             <strong class="ellipsis">${esc(unitDisplayName(u, idx))}</strong>
             <span class="unit-el">${esc(elementLabel(u.element))}</span>
           </div>
@@ -424,15 +471,15 @@ function renderBattleTab() {
         <div class="skill-chip-row">${skillChipsHtml}</div>
         <div class="meter-row">
           <span class="meter-lbl">${t('生命', 'HP')}</span>
-          <div class="bar grow"><div class="bar-fill bar-hp" style="width:${hpRatio}%"></div></div>
-          <span class="meter-val mono">${fmtNum(u.hp)}/${fmtNum(u.maxHp)}</span>
+          <div class="bar grow"><div class="bar-fill bar-hp" data-live="u-hp-bar-${idx}" style="width:${hpRatio}%"></div></div>
+          <span class="meter-val mono" data-live="u-hp-txt-${idx}">${fmtNum(u.hp)}/${fmtNum(u.maxHp)}</span>
         </div>
         <div class="meter-row">
           <span class="meter-lbl">${t('必杀', 'Bst')}</span>
-          <div class="bar grow"><div class="bar-fill bar-charge" style="width:${chgRatio}%"></div></div>
-          <span class="meter-val mono">${chargeText}</span>
+          <div class="bar grow"><div class="bar-fill bar-charge" data-live="u-chg-bar-${idx}" style="width:${chgRatio}%"></div></div>
+          <span class="meter-val mono" data-live="u-chg-txt-${idx}">${chargeText}</span>
         </div>
-        <div class="unit-status-line muted" title="${esc(statusText)}">${esc(statusText)}</div>
+        <div class="unit-status-line muted" data-live="u-status-${idx}" title="${esc(statusText)}">${esc(statusText)}</div>
       </div>`
   }).join('')
 
@@ -479,10 +526,10 @@ function renderBattleTab() {
     ${consumablesCard}
     <div class="card card-logs">
       <button class="card-toggle" data-act="toggle-logs" aria-expanded="${logsExpanded ? 'true' : 'false'}">
-        <span>${logsExpanded ? '▾' : '▸'} ${t('战斗日志', 'Logs')} <span class="muted mono">${logs.length}/20</span></span>
-        ${logsExpanded ? '' : `<span class="muted log-preview">${esc(latestLog)}</span>`}
+        <span>${logsExpanded ? '▾' : '▸'} ${t('战斗日志', 'Logs')} <span class="muted mono" data-live="log-count">${logs.length}/20</span></span>
+        ${logsExpanded ? '' : `<span class="muted log-preview" data-live="log-preview">${esc(latestLog)}</span>`}
       </button>
-      ${logsExpanded ? `<div class="log-list" style="margin-top:6px">${logsHtml}</div>` : ''}
+      ${logsExpanded ? `<div class="log-list" data-live="log-list" style="margin-top:6px">${logsHtml}</div>` : ''}
     </div>`
 }
 
@@ -596,7 +643,7 @@ function renderGridTab() {
           <span class="mono">${esc(badgeText)}</span>
           <span class="wgrid-el">${esc(elementLabel(def.element))}</span>
         </div>
-        <div class="wgrid-ico"><img class="sprite-img sprite-weapon" src="assets/weapons/${esc(def.id)}.png" alt="" loading="lazy" onerror="this.style.display='none'"><span>${esc(kindTxt)}</span></div>
+        <div class="wgrid-ico">${spriteHtml(`assets/weapons/${def.id}.png`, 'sprite-weapon')}<span>${esc(kindTxt)}</span></div>
         <div class="wgrid-name">${esc(weaponLabel(defId))}</div>
         <div class="wgrid-meta mono">${star}★ Lv${slv}</div>
       </button>`
@@ -948,9 +995,9 @@ function renderForgeTab() {
       <div class="stat-box">
         <div class="row-between" style="margin-bottom:3px">
           <span class="stat-label">${t('地块', 'Plot')} ${i + 1}</span>
-          <span class="mono muted">${pctDone}%</span>
+          <span class="mono muted" data-farm-pct="${i}">${pctDone}%</span>
         </div>
-        <div class="bar" style="margin-bottom:4px"><div class="bar-fill bar-hp" style="width:${pctDone}%"></div></div>
+        <div class="bar" style="margin-bottom:4px"><div class="bar-fill bar-hp" data-farm-bar="${i}" style="width:${pctDone}%"></div></div>
         <select class="inp" style="width:100%" data-farm="${i}">${opts}</select>
       </div>`
   }).join('')
@@ -961,7 +1008,7 @@ function renderForgeTab() {
     <div class="card">
       <div class="card-title">
         <span>${t('后台补给园 (4格)', 'Supply Garden (4)')}</span>
-        <span class="muted mono">${t('绿药', 'G')}:${p.potionPool.green} · ${t('蓝药', 'B')}:${p.potionPool.blue}</span>
+        <span class="muted mono" data-farm-stock>${t('绿药', 'G')}:${p.potionPool.green} · ${t('蓝药', 'B')}:${p.potionPool.blue}</span>
       </div>
       <div class="grid-2">${farmHtml}</div>
     </div>`
@@ -1099,6 +1146,209 @@ function renderVaultTab() {
     </div>`
 }
 
+function battleStructKey() {
+  const p = state.player
+  const b = state.battle
+  const ops = opsMode()
+  return [
+    'battle',
+    b.activeRaidId || '',
+    b.boss ? 1 : 0,
+    b.faEnabled ? 1 : 0,
+    b.holdOugi ? 1 : 0,
+    b.guardAllQueued ? 1 : 0,
+    logsExpanded ? 1 : 0,
+    ops ? 1 : 0,
+    p.unlockedStage,
+    selectedRaidId,
+    b.tribulationLayer || 0,
+    b.tribulationBestLayer || 0,
+    (b.units || []).map((u) => `${u.id}:${u.guard ? 1 : 0}`).join(','),
+    (p.farm || []).map((f) => f.cropId).join(',')
+  ].join('|')
+}
+
+function patchBattleLive() {
+  if (!slotBody) return false
+  const p = state.player
+  const b = state.battle
+  const ops = opsMode()
+  const boss = b.boss
+  if (!boss) return false
+  const hpTxtEl = slotBody.querySelector('[data-live="boss-hp-txt"]')
+  if (!hpTxtEl) return false
+
+  const raids = catalog?.raids || []
+  const bossRaid = b.activeRaidId ? byId(raids, b.activeRaidId) : null
+  const bossHpPct = Math.max(0, Math.min(100, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100)))
+  hpTxtEl.textContent = `${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)`
+  const hpBarEl = slotBody.querySelector('[data-live="boss-hp-bar"]')
+  if (hpBarEl) hpBarEl.style.width = `${bossHpPct}%`
+  const pipsEl = slotBody.querySelector('[data-live="boss-pips"]')
+  if (pipsEl) pipsEl.textContent = `${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}`
+  const buffsEl = slotBody.querySelector('[data-live="boss-buffs"]')
+  if (buffsEl) {
+    const bossBuffs = [
+      boss.defenseDown > 0 ? `${t('破甲', 'DEF-')} ${pct(boss.defenseDown)}` : '',
+      boss.attackDown > 0 ? `${t('降攻', 'ATK-')} ${pct(boss.attackDown)}` : '',
+      boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}T` : '',
+      boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}T` : '',
+      ...(boss.buffs || []).map((bf) => buffLabel(bf, ops))
+    ].filter(Boolean)
+    buffsEl.textContent = bossBuffs.length ? bossBuffs.join(' · ') : t('无状态', 'No effects')
+  }
+  const statusEl = slotBody.querySelector('[data-live="boss-status"]')
+  if (statusEl) {
+    if (b.pendingOmen) {
+      const ruleMeta = OMEN_RULE_LABELS[b.pendingOmen.cancelRule.kind]
+      const ruleName = ruleMeta ? (ops ? ruleMeta.ops : ruleMeta.zh) : b.pendingOmen.cancelRule.kind
+      const omenName = bossRaid
+        ? labelOf([bossRaid.chargeOmen, ...(bossRaid.hpTriggers || []).map((x) => x.omen)].find((o) => o.id === b.pendingOmen.id) || bossRaid.chargeOmen, ops, t('强力攻击', 'Heavy load'))
+        : t('强力攻击', 'Heavy load')
+      statusEl.className = 'boss-status-slot boss-status-omen'
+      statusEl.textContent = `${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : ''}${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
+    } else if (b.result) {
+      statusEl.className = 'boss-status-slot boss-status-result'
+      statusEl.textContent = b.result === 'won' ? t('已胜利，准备下一轮…', 'Cleared, restarting…') : t('战败重整中…', 'Wiped, regrouping…')
+    } else {
+      statusEl.className = 'boss-status-slot boss-status-idle'
+      statusEl.textContent = t('交战中 · 正常攻击阶段', 'Engaged · Normal phase')
+    }
+  }
+  const guardAllBtn = slotBody.querySelector('[data-live="guard-all-btn"]')
+  if (guardAllBtn) guardAllBtn.disabled = Boolean(b.result)
+
+  const units = b.units || []
+  for (let idx = 0; idx < units.length; idx++) {
+    const u = units[idx]
+    const hpRatio = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)))
+    const chgRatio = Math.max(0, Math.min(100, Math.round((u.charge / Math.max(1, u.chargeMax)) * 100)))
+    const cardEl = slotBody.querySelector(`[data-live="u-card-${idx}"]`)
+    if (cardEl) cardEl.classList.toggle('unit-dead', u.hp <= 0)
+    const hpPctEl = slotBody.querySelector(`[data-live="u-hp-pct-${idx}"]`)
+    if (hpPctEl) hpPctEl.textContent = `${hpRatio}%`
+    const uHpBar = slotBody.querySelector(`[data-live="u-hp-bar-${idx}"]`)
+    if (uHpBar) uHpBar.style.width = `${hpRatio}%`
+    const uHpTxt = slotBody.querySelector(`[data-live="u-hp-txt-${idx}"]`)
+    if (uHpTxt) uHpTxt.textContent = `${fmtNum(u.hp)}/${fmtNum(u.maxHp)}`
+    const uChgBar = slotBody.querySelector(`[data-live="u-chg-bar-${idx}"]`)
+    if (uChgBar) uChgBar.style.width = `${chgRatio}%`
+    const uChgTxt = slotBody.querySelector(`[data-live="u-chg-txt-${idx}"]`)
+    if (uChgTxt) uChgTxt.textContent = u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`
+    const tags = [
+      u.guard ? t('防御', 'GRD') : '',
+      u.taunt > 0 ? `${t('嘲讽', 'TNT')}${u.taunt}` : '',
+      u.shield > 0 ? `${t('盾', 'SHD')}${u.shield}` : '',
+      u.endure > 0 ? `${t('免死', 'END')}${u.endure}` : '',
+      u.evade > 0 ? `${t('闪避', 'EVD')}${u.evade}` : '',
+      ...(u.debuffs || []).map((db) => buffLabel(db, ops))
+    ].filter(Boolean)
+    const uStatus = slotBody.querySelector(`[data-live="u-status-${idx}"]`)
+    if (uStatus) {
+      const txt = tags.length ? tags.join(' · ') : t('无状态', 'Normal')
+      uStatus.textContent = txt
+      uStatus.title = txt
+    }
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const cd = u.skillCds?.[sIdx] || 0
+      const chipEl = slotBody.querySelector(`[data-live="u-sk-${idx}-${sIdx}"]`)
+      const cdEl = slotBody.querySelector(`[data-live="u-skcd-${idx}-${sIdx}"]`)
+      if (chipEl) {
+        chipEl.classList.toggle('on-cd', cd > 0)
+        chipEl.classList.toggle('is-ready', cd === 0)
+        if (chipEl.tagName === 'BUTTON') chipEl.disabled = cd > 0 || Boolean(b.result) || u.hp <= 0
+      }
+      if (cdEl) cdEl.textContent = cd > 0 ? `${cd}` : ''
+    }
+    const gUnitBtn = slotBody.querySelector(`[data-live="cons-green-u-${idx}"]`)
+    if (gUnitBtn) gUnitBtn.disabled = Boolean(b.result) || b.potionsLeft.green <= 0 || boss.noPotion > 0 || u.hp <= 0 || u.hp >= u.maxHp
+  }
+
+  const consStock = slotBody.querySelector('[data-live="cons-stock"]')
+  if (consStock) consStock.textContent = boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}T` : `${t('库存', 'Stock')} ${p.potionPool.green}/${p.potionPool.blue}`
+  const consGLeft = slotBody.querySelector('[data-live="cons-green-left"]')
+  if (consGLeft) consGLeft.textContent = `${b.potionsLeft.green}/2`
+  const consBLeft = slotBody.querySelector('[data-live="cons-blue-left"]')
+  if (consBLeft) consBLeft.textContent = `${b.potionsLeft.blue}/1`
+  const consGBtn = slotBody.querySelector('[data-live="cons-green-btn"]')
+  if (consGBtn) consGBtn.disabled = Boolean(b.result) || b.potionsLeft.green <= 0 || boss.noPotion > 0 || lowestAliveAllyIndex(units) < 0
+  const consBBtn = slotBody.querySelector('[data-live="cons-blue-btn"]')
+  if (consBBtn) consBBtn.disabled = Boolean(b.result) || b.potionsLeft.blue <= 0 || boss.noPotion > 0 || !units.some((u) => u.hp > 0 && u.hp < u.maxHp)
+
+  const logs = [...(b.logs || [])].reverse()
+  const logCountEl = slotBody.querySelector('[data-live="log-count"]')
+  if (logCountEl) logCountEl.textContent = `${logs.length}/20`
+  const logPreviewEl = slotBody.querySelector('[data-live="log-preview"]')
+  if (logPreviewEl) logPreviewEl.textContent = logs[0] ? (ops ? logs[0].ops : logs[0].zh) : t('暂无记录', 'No logs')
+  if (logsExpanded) {
+    const logListEl = slotBody.querySelector('[data-live="log-list"]')
+    if (logListEl) {
+      const nextLogsHtml = logs.length
+        ? logs.map((entry) => `<div class="log-item log-${entry.tone || 'info'}">${esc(ops ? entry.ops : entry.zh)}</div>`).join('')
+        : `<div class="muted">${t('暂无战斗记录。', 'No battle logs yet.')}</div>`
+      if (logListEl.innerHTML !== nextLogsHtml) {
+        const top = logListEl.scrollTop
+        logListEl.innerHTML = nextLogsHtml
+        logListEl.scrollTop = top
+      }
+    }
+  }
+  return true
+}
+
+function forgeStructKey() {
+  const p = state.player
+  const r = state.roster
+  return JSON.stringify([
+    'forge',
+    forgeSubTab,
+    forgeFilterSeries,
+    forgeFilterElement,
+    selectedWeaponUid,
+    selectedStarMat,
+    selectedGem2,
+    opsMode(),
+    p.unlockedStage,
+    p.gold,
+    p.materials,
+    (p.farm || []).map((f) => f.cropId),
+    r.weapons.length,
+    r.weapons.find((w) => w[0] === selectedWeaponUid) || null,
+    r.summons,
+    r.legendaryProgress,
+    r.presets[r.activePresetIndex]
+  ])
+}
+
+function patchForgeFarm() {
+  if (!slotBody) return false
+  const p = state.player
+  const crops = catalog?.crops || []
+  if (!slotBody.querySelector('[data-farm-pct="0"]')) return false
+  for (let i = 0; i < (p.farm || []).length; i++) {
+    const plot = p.farm[i]
+    const def = byId(crops, plot.cropId)
+    const pctDone = def ? Math.min(100, Math.round((plot.progressMs / Math.max(1, def.durationMs)) * 100)) : 0
+    const pctEl = slotBody.querySelector(`[data-farm-pct="${i}"]`)
+    const barEl = slotBody.querySelector(`[data-farm-bar="${i}"]`)
+    if (pctEl) pctEl.textContent = `${pctDone}%`
+    if (barEl) barEl.style.width = `${pctDone}%`
+  }
+  const stockEl = slotBody.querySelector('[data-farm-stock]')
+  if (stockEl) stockEl.textContent = `${t('绿药', 'G')}:${p.potionPool.green} · ${t('蓝药', 'B')}:${p.potionPool.blue}`
+  return true
+}
+
+function isUserInteracting() {
+  if (pointerDownInBody || selectFocused) return true
+  if (Date.now() - lastInteractAt < 400) return true
+  const active = document.activeElement
+  if (active && slotBody && slotBody.contains(active) && ['SELECT', 'INPUT', 'TEXTAREA'].includes(active.tagName)) {
+    return true
+  }
+  return false
+}
+
 function render(force = false) {
   if (!state || !catalog) {
     if (slotBody) slotBody.innerHTML = `<div class="empty-state">loading…</div>`
@@ -1107,16 +1357,52 @@ function render(force = false) {
   document.body.classList.toggle('ops-mode', opsMode())
   renderTopbar()
   renderTabs()
-  if (!force && (pointerDownInBody || selectFocused)) return
+
+  if (!force) {
+    if (activeTab === 'battle') {
+      const bKey = battleStructKey()
+      if (bKey === lastBattleStructKey && patchBattleLive()) return
+    } else if (activeTab === 'forge') {
+      const fKey = forgeStructKey()
+      if (fKey === lastForgeStructKey && patchForgeFarm()) return
+    }
+    if (isUserInteracting()) return
+  }
+
   let html = ''
-  if (activeTab === 'battle') html = renderBattleTab()
-  else if (activeTab === 'grid') html = renderGridTab()
-  else if (activeTab === 'forge') html = renderForgeTab()
-  else if (activeTab === 'gacha') html = renderGachaTab()
-  else html = renderVaultTab()
+  if (activeTab === 'battle') {
+    html = renderBattleTab()
+    lastBattleStructKey = battleStructKey()
+    lastForgeStructKey = ''
+  } else if (activeTab === 'grid') {
+    html = renderGridTab()
+    lastBattleStructKey = ''
+    lastForgeStructKey = ''
+  } else if (activeTab === 'forge') {
+    html = renderForgeTab()
+    lastForgeStructKey = forgeStructKey()
+    lastBattleStructKey = ''
+  } else if (activeTab === 'gacha') {
+    html = renderGachaTab()
+    lastBattleStructKey = ''
+    lastForgeStructKey = ''
+  } else {
+    html = renderVaultTab()
+    lastBattleStructKey = ''
+    lastForgeStructKey = ''
+  }
   if (html !== lastBodyHtml && slotBody) {
+    const savedScrolls = []
+    for (const sel of ['.log-list', '.weapon-list', '.craft-list', '.weapon-scroll']) {
+      const node = slotBody.querySelector(sel)
+      if (node && node.scrollTop > 0) savedScrolls.push([sel, node.scrollTop])
+    }
     lastBodyHtml = html
     slotBody.innerHTML = html
+    for (const [sel, top] of savedScrolls) {
+      const node = slotBody.querySelector(sel)
+      if (node) node.scrollTop = top
+    }
   }
 }
 
@@ -1409,13 +1695,20 @@ document.addEventListener('input', (ev) => {
 })
 
 if (slotBody) {
-  slotBody.addEventListener('pointerdown', () => { pointerDownInBody = true })
-  window.addEventListener('pointerup', () => { pointerDownInBody = false })
+  slotBody.addEventListener('pointerdown', () => { pointerDownInBody = true; lastInteractAt = Date.now() })
+  slotBody.addEventListener('mousedown', () => { lastInteractAt = Date.now() })
+  window.addEventListener('pointerup', () => { pointerDownInBody = false; lastInteractAt = Date.now() })
   slotBody.addEventListener('focusin', (ev) => {
-    if (ev.target?.tagName === 'SELECT') selectFocused = true
+    if (ev.target && ['SELECT', 'INPUT', 'TEXTAREA'].includes(ev.target.tagName)) {
+      selectFocused = true
+      lastInteractAt = Date.now()
+    }
   })
   slotBody.addEventListener('focusout', (ev) => {
-    if (ev.target?.tagName === 'SELECT') selectFocused = false
+    if (ev.target && ['SELECT', 'INPUT', 'TEXTAREA'].includes(ev.target.tagName)) {
+      selectFocused = false
+      lastInteractAt = Date.now()
+    }
   })
 }
 
