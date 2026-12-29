@@ -14,7 +14,7 @@ export function buildParty(player:V2PlayerState, roster:V2RosterState): { units:
  const weapons=ids.map(id=>{const weapon=roster.weapons.find(w=>w[0]===id); if(!weapon) throw error('Weapon is not owned'); return weapon})
  if (weapons[0] && !CLASS_BY_ID[preset.classId].weaponKinds.includes(WEAPON_BY_ID[weapons[0][1]].kind)) throw error('Invalid main weapon')
  const aura:GridAura={normal:0,lord:0,elemental:0}
- for(const id of preset.mainSummonIds) if(id) { if(!roster.summons.some(s=>s[0]===id)||!SUMMON_BY_ID[id]) throw error('Summon is not owned'); const a=SUMMON_BY_ID[id].aura; aura.normal+=a.normal??0; aura.lord+=a.lord??0; aura.elemental+=a.elemental??0 }
+ for(const id of preset.mainSummonIds) if(id) { const owned=roster.summons.find(s=>s[0]===id); if(!owned||!SUMMON_BY_ID[id]) throw error('Summon is not owned'); const a=SUMMON_BY_ID[id].aura; const mult=1+(owned[1]??0)*.1; aura.normal+=(a.normal??0)*mult; aura.lord+=(a.lord??0)*mult; aura.elemental+=(a.elemental??0)*mult }
  const grid=buildGridV2(weapons,aura)
  let bonusHp=0,bonusAttack=0
  for(const id of preset.subSummonIds) if(id) { if(!roster.summons.some(s=>s[0]===id)||!SUMMON_BY_ID[id]) throw error('Summon is not owned'); const sub=SUMMON_BY_ID[id].sub; grid.cap+=sub.cap??0; bonusHp+=sub.hp??0; bonusAttack+=sub.attack??0 }

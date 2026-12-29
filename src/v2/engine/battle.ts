@@ -43,10 +43,12 @@ function getGridForRoster(roster: V2RosterState): { grid: GridV2; aura: GridAura
   for (const id of preset.mainSummonIds) {
     if (!id) continue
     const def = SUMMON_BY_ID[id]
-    if (!def || !roster.summons.some((s) => s[0] === id)) continue
-    aura.normal += def.aura.normal ?? 0
-    aura.lord += def.aura.lord ?? 0
-    aura.elemental += def.aura.elemental ?? 0
+    const owned = roster.summons.find((s) => s[0] === id)
+    if (!def || !owned) continue
+    const mult = 1 + (owned[1] ?? 0) * 0.1
+    aura.normal += (def.aura.normal ?? 0) * mult
+    aura.lord += (def.aura.lord ?? 0) * mult
+    aura.elemental += (def.aura.elemental ?? 0) * mult
   }
   const grid = buildGridV2(weapons, aura)
   for (const id of preset.subSummonIds) {
@@ -455,6 +457,13 @@ export function executeBattleTurn(
     while (p.xp >= p.rank * 100) {
       p.xp -= p.rank * 100
       p.rank++
+    }
+    const activeClassId = r.presets[r.activePresetIndex]?.classId
+    if (activeClassId && CLASS_BY_ID[activeClassId]) {
+      const curLv = p.classLevels[activeClassId] ?? 1
+      if (curLv < 20) {
+        p.classLevels[activeClassId] = Math.min(20, curLv + 1)
+      }
     }
     p.gold += raid.gold
     p.materials[raid.drops.material] = (p.materials[raid.drops.material] ?? 0) + raid.drops.amount

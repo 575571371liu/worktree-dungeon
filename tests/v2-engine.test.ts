@@ -3,7 +3,8 @@ import { readdirSync,readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { V2State } from '../src/v2/protocol'
 import { startRaidBattle,castUnitSkill,executeBattleTurn,stepBattleTick,toggleGuardUnit,useBattlePotion } from '../src/v2/engine/battle'
-import { addWeapon,craftWeapon,forgeWeapon,autoGrid,salvageAllWeapons } from '../src/v2/engine/forge'
+import { addWeapon,advanceLegendary,craftWeapon,forgeWeapon,autoGrid,salvageAllWeapons,starSummon } from '../src/v2/engine/forge'
+import { buildParty } from '../src/v2/engine/party'
 import { ELEMENTS, WEAPON_KINDS } from '../src/content/elements'
 import { WEAPONS } from '../src/content/weapons'
 import { pullGacha,pickGacha } from '../src/v2/engine/gacha'
@@ -12,7 +13,8 @@ import { workAura,addFocusMinutes,awardAgentChest,archiveFocus } from '../src/v2
 import { resolveOffline } from '../src/v2/engine/offline'
 import { applyV2Action,stepV2Tick } from '../src/v2/engine/reducer'
 import { CLASSES } from '../src/v2/content/classes'
-import { ALLIES } from '../src/v2/content/allies'
+import { ALLIES, LEGENDARY_ALLIES, POOL_ALLIES } from '../src/v2/content/allies'
+import { PICK_IDS } from '../src/v2/content/gacha'
 import { SUMMONS } from '../src/v2/content/summons'
 import { RAIDS } from '../src/v2/content/raids'
 const random=()=>.99
@@ -23,7 +25,7 @@ function initial():V2State {const preset={name:'A',classId:'novice',mainhandUid:
 }}
 function started(id='tutorial'):V2State {const s=initial();({player:s.player,battle:s.battle}=startRaidBattle(s.player,s.roster,s.battle,id,random));return s}
 describe('v2 engine',()=>{
- test('seed tables and bilingual labels cover intended roster',()=>{assert.equal(CLASSES.length,4);assert.equal(ALLIES.length,8);assert.equal(SUMMONS.length,8);assert.equal(RAIDS.length,8);for(const item of [...CLASSES,...ALLIES,...SUMMONS,...RAIDS])assert.ok(!/[\u3400-\u9fff]/.test(item.opsName))})
+ test('seed tables and bilingual labels cover intended roster',()=>{assert.equal(CLASSES.length,12);assert.equal(POOL_ALLIES.length,30);assert.equal(LEGENDARY_ALLIES.length,6);assert.equal(ALLIES.length,36);assert.equal(SUMMONS.length,14);assert.equal(RAIDS.length,8);for(const item of [...CLASSES,...ALLIES,...SUMMONS,...RAIDS])assert.ok(!/[\u3400-\u9fff]/.test(item.opsName))})
  test('four independent units, bounded potions and manual tick',()=>{const s=started(),original=JSON.stringify(s);assert.equal(s.battle.units.length,4);assert.deepEqual(s.battle.potionsLeft,{green:2,blue:1});const next=stepBattleTick(s.player,s.roster,s.battle,30000,0,random,0);assert.equal(next.battle.turn,1);assert.equal(JSON.stringify(s),original);s.battle.units[1].hp=100;const out=useBattlePotion(s.player,s.battle,'green',1,0);assert.ok(out.battle.units[1].hp>100);assert.equal(out.battle.units[0].hp,s.battle.units[0].hp);out.battle.boss!.noPotion=1;assert.throws(()=>useBattlePotion(out.player,out.battle,'green',1,0))})
  test('defense and hold charge change the manual turn',()=>{const s=started('lord');s.battle.holdOugi=true;s.battle.units[0].charge=100;const guarded=toggleGuardUnit(s.battle,0);guarded.units[0].taunt=2;const out=executeBattleTurn(s.player,s.roster,guarded,()=>0,0);assert.equal(out.battle.units[0].charge,100);assert.equal(out.battle.units[0].maxHp-out.battle.units[0].hp,120)})
  test('skill effects cap debuffs and apply delay and lengthening',()=>{const s=started('lord');s.roster.presets[0].classId='shadow';s.battle.units[0].id='shadow';s.battle.boss!.charge=2;let b=castUnitSkill(s.battle,s.roster,0,0,random,0);assert.equal(b.boss!.charge,1);b=castUnitSkill(b,s.roster,0,1,random,0);assert.equal(b.boss!.chargeMax,4);b.boss!.defenseDown=.4;b=castUnitSkill(b,s.roster,0,2,random,0);assert.equal(b.boss!.defenseDown,.5);assert.equal(b.boss!.attackDown,.2)})
@@ -133,6 +135,83 @@ describe('v2 engine',()=>{
   assert.ok(ougi.includes('f_ult'),'ougi should include cap ultimate')
   assert.ok(ougi.includes('f_anc'),'ougi should include fire ancient trueDamage weapon')
   assert.ok(JSON.stringify(crit)!==JSON.stringify(tank))
+ })
+
+ test('V2-P3 roster IDs strictly align with ART_BRIEF.md and gacha excludes legendaries',()=>{
+  const expectedClasses=['novice','apprentice_mage','scout','paladin','shadow','sage','berserker','ranger','warlock','grand_crusader','blade_sovereign','arch_chronomancer']
+  const expectedPool=['aria','gwen','kain','valeria','ignis_bard','celia','marcus','lyra','seraphina','corvus','borin','tessa','garrick','aurelia','magnus','darin','pip','sylvi','zephyr_knight','freya','hugo','claire','cedric','elena','solomon','finn','vex','mordred','lilith','noctis']
+  const expectedLeg=['leg_fire','leg_water','leg_earth','leg_wind','leg_light','leg_dark']
+  const expectedSummons=['lord_fire','lord_water','lord_earth','lord_wind','lord_light','lord_dark','common','advantage','sub_phoenix','sub_leviathan','sub_titan','sub_griffin','sub_archangel','sub_abyss_lord']
+  assert.deepEqual(CLASSES.map(c=>c.id).sort(),expectedClasses.sort())
+  assert.deepEqual(POOL_ALLIES.map(a=>a.id).sort(),expectedPool.sort())
+  assert.deepEqual(LEGENDARY_ALLIES.map(a=>a.id).sort(),expectedLeg.sort())
+  assert.deepEqual(SUMMONS.map(s=>s.id).sort(),expectedSummons.sort())
+  for(const el of ELEMENTS){
+   assert.equal(POOL_ALLIES.filter(a=>a.element===el).length,5)
+   assert.equal(LEGENDARY_ALLIES.filter(a=>a.element===el).length,1)
+  }
+  const legSet=new Set(expectedLeg)
+  for(const id of PICK_IDS)assert.ok(!legSet.has(id),`PICK_IDS must not include legendary ${id}`)
+  const s=initial()
+  s.player.focusChests=500
+  s.player.pityPickCount=300
+  let i=0
+  const seq=()=>((i++)%50)/50
+  const pulled=pullGacha(s.player,s.roster,10,seq)
+  for(const res of pulled.results)assert.ok(!legSet.has(res.id))
+  for(const id of expectedLeg)assert.throws(()=>pickGacha(s.player,s.roster,id))
+ })
+
+ test('legendary.advance enforces stage 5 gate, consumes materials and unlocks at step 5',()=>{
+  let s=initial()
+  s.player.unlockedStage=4
+  s.player.gold=20000
+  s.player.materials={lord_core:20,weapon_scrap:100,dragon_core:20,soul:20,ancient_core:30,awakening_stone:20}
+  assert.throws(()=>advanceLegendary(s.player,s.roster,'leg_fire'))
+  s.player.unlockedStage=5
+  for(let step=1;step<=5;step++){
+   s=applyV2Action(s,{type:'legendary.advance',allyId:'leg_fire'},step)
+   assert.equal(s.roster.legendaryProgress.leg_fire,step)
+  }
+  assert.ok(s.roster.allies.some(a=>a[0]==='leg_fire'))
+  assert.ok(s.history.codex.allies.includes('leg_fire'))
+  assert.throws(()=>advanceLegendary(s.player,s.roster,'leg_fire'))
+ })
+
+ test('summon aura stacking, sub passives, summon.star and Lv20 class shared bonuses stack properly',()=>{
+  let s=initial()
+  s.roster.summons=[['lord_fire',0],['lord_water',0],['common',0],['advantage',0],['sub_phoenix',0],['sub_leviathan',0],['sub_archangel',0],['sub_griffin',0]]
+  s.player.materials.summon_stone=5
+  s.roster.presets[0].mainSummonIds=['lord_fire','lord_water']
+  s.roster.presets[0].subSummonIds=['sub_phoenix','sub_leviathan','sub_archangel','sub_griffin']
+  const dualLord=buildParty(s.player,s.roster)
+  assert.ok(Math.abs(dualLord.aura.lord-2.8)<1e-6)
+  assert.ok(Math.abs(dualLord.grid.cap-0.1)<1e-6) // sub_archangel +10% cap
+
+  s=applyV2Action(s,{type:'summon.star',summonId:'lord_fire'},1)
+  s=applyV2Action(s,{type:'summon.star',summonId:'lord_fire'},2)
+  assert.equal(s.roster.summons.find(x=>x[0]==='lord_fire')?.[1],2)
+  const starred=buildParty(s.player,s.roster)
+  assert.ok(starred.aura.lord>dualLord.aura.lord)
+
+  s.roster.presets[0].mainSummonIds=['lord_fire','advantage']
+  const lordElem=buildParty(s.player,s.roster)
+  assert.ok(lordElem.aura.lord>0 && lordElem.aura.elemental>0)
+
+  s.roster.presets[0].mainSummonIds=['common','sub_titan']
+  s.roster.summons.push(['sub_titan',0])
+  s.player.classLevels={novice:20,paladin:20,shadow:20}
+  const withShared=buildParty(s.player,s.roster)
+  assert.ok(withShared.aura.normal>=2.5)
+  assert.ok(withShared.grid.cap>=0.12) // sub_archangel 0.1 + shadow Lv20 0.02
+
+  // Battle victory levels up active class up to 20
+  let bState=started('tutorial')
+  bState.player.classLevels={novice:1}
+  bState.battle.boss!.hp=1
+  const won=executeBattleTurn(bState.player,bState.roster,bState.battle,random,10)
+  assert.equal(won.battle.result,'won')
+  assert.equal(won.player.classLevels.novice,2)
  })
 
 })

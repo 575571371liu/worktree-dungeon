@@ -157,3 +157,26 @@ export function formatWeaponStats(stats, opsMode) {
   if (stats.seraphic) parts.push(`${opsMode ? 'Bane x1.23' : '克制×1.23'}`)
   return parts.length ? parts.join(' · ') : '-'
 }
+
+export function formatSharedBonus(shared, opsMode) {
+  if (!shared || typeof shared !== 'object') return '-'
+  const parts = []
+  if (shared.attack) parts.push(`${opsMode ? 'ATK' : '攻'}+${Math.round(shared.attack * 100)}%`)
+  if (shared.hp) parts.push(`${opsMode ? 'HP' : '血'}+${Math.round(shared.hp * 100)}%`)
+  if (shared.cap) parts.push(`${opsMode ? 'Cap' : '上限'}+${Math.round(shared.cap * 100)}%`)
+  if (shared.drop) parts.push(`${opsMode ? 'Drop' : '掉率'}+${Math.round(shared.drop * 100)}%`)
+  return parts.length ? parts.join('/') : '-'
+}
+
+export function formatSummonBrief(def, star, opsMode) {
+  if (!def) return ''
+  const mult = 1 + (Number(star) || 0) * 0.1
+  const parts = []
+  if (def.aura?.lord) parts.push(`${opsMode ? 'Lord' : '领主'}+${Math.round(def.aura.lord * mult * 100)}%`)
+  if (def.aura?.normal) parts.push(`${opsMode ? 'Norm' : '常规'}+${Math.round(def.aura.normal * mult * 100)}%`)
+  if (def.aura?.elemental) parts.push(`${opsMode ? 'Elem' : '属性'}+${Math.round(def.aura.elemental * mult * 100)}%`)
+  if (def.sub?.cap) parts.push(`${opsMode ? 'SubCap' : '副上限'}+${Math.round(def.sub.cap * 100)}%`)
+  if (def.sub?.hp) parts.push(`${opsMode ? 'SubHP' : '副血'}+${Math.round(def.sub.hp * 100)}%`)
+  if (def.sub?.attack) parts.push(`${opsMode ? 'SubATK' : '副攻'}+${Math.round(def.sub.attack * 100)}%`)
+  return parts.length ? parts.join('/') : '-'
+}

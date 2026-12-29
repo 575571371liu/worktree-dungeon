@@ -178,9 +178,9 @@ describe('v2 worker & persistence', () => {
       }
       assert.equal(catRes.weapons.length, WEAPONS.length)
       assert.ok(catRes.weapons.length >= 66)
-      assert.equal(catRes.classes.length, 4)
-      assert.equal(catRes.allies.length, 8)
-      assert.equal(catRes.summons.length, 8)
+      assert.equal(catRes.classes.length, 12)
+      assert.equal(catRes.allies.length, 36)
+      assert.equal(catRes.summons.length, 14)
       assert.equal(catRes.raids.length, 8)
 
       const startRes = (await mock.handlers.get('action.dispatch')!({
@@ -251,6 +251,8 @@ describe('v2 worker & persistence', () => {
       null,
       null
     ])
+    state.roster.allies = ALLIES.map((a) => [a.id, 1, 0, 0])
+    state.roster.summons = SUMMONS.map((s) => [s.id, 3])
     state.history.codex = {
       weapons: WEAPONS.map((w) => w.id),
       allies: ALLIES.map((a) => a.id),

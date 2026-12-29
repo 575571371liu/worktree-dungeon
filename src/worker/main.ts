@@ -10,6 +10,7 @@ import { GACHA_RATES, MEDAL_SHOP, PICK_IDS } from '../v2/content/gacha'
 import { RAID_BY_ID, RAIDS } from '../v2/content/raids'
 import { SUMMONS } from '../v2/content/summons'
 import { V2Error } from '../v2/engine/errors'
+import { LEGENDARY_STAGES } from '../v2/engine/forge'
 import { createV2State } from '../v2/engine/initial'
 import { resolveOffline } from '../v2/engine/offline'
 import { buildParty } from '../v2/engine/party'
@@ -175,6 +176,7 @@ export class V2WorkerRuntime {
       })),
       classes: CLASSES,
       allies: ALLIES,
+      legendaryStages: LEGENDARY_STAGES,
       summons: SUMMONS,
       raids: RAIDS,
       gachaRates: GACHA_RATES,

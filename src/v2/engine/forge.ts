@@ -1,10 +1,81 @@
 import { error } from './errors'
 import { WEAPON_BY_ID, type WeaponRarity } from '../../content/weapons'
+import { ALLY_BY_ID } from '../content/allies'
+import { SUMMON_BY_ID } from '../content/summons'
 import type { WeaponInstanceV2 } from '../../engine/grid-v2'
 import type { V2PlayerState, V2RosterState } from '../protocol'
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 const RARITY_RANK: Record<WeaponRarity, number> = { r: 1, sr: 2, ssr: 3 }
+
+export type LegendaryStageCost = {
+  stage: number
+  gold: number
+  materials: Record<string, number>
+}
+
+export const LEGENDARY_STAGES: readonly LegendaryStageCost[] = [
+  { stage: 1, gold: 400, materials: { lord_core: 4, weapon_scrap: 20 } },
+  { stage: 2, gold: 800, materials: { dragon_core: 4, soul: 2 } },
+  { stage: 3, gold: 1200, materials: { soul: 4, ancient_core: 2 } },
+  { stage: 4, gold: 1800, materials: { ancient_core: 5, awakening_stone: 3 } },
+  { stage: 5, gold: 2600, materials: { ancient_core: 6, awakening_stone: 5 } }
+]
+
+export function advanceLegendary(
+  player: V2PlayerState,
+  roster: V2RosterState,
+  allyId: string
+): { player: V2PlayerState; roster: V2RosterState; step: number; unlocked: boolean } {
+  const p = clone(player)
+  const r = clone(roster)
+  const def = ALLY_BY_ID[allyId]
+  if (!def || !def.legendary) throw error('Invalid legendary ally')
+  if (p.unlockedStage < 5) throw error('Stage locked')
+  const current = r.legendaryProgress[allyId] ?? 0
+  if (current >= 5) throw error('Already unlocked')
+  const cost = LEGENDARY_STAGES[current]
+  if (p.gold < cost.gold) throw error('Insufficient gold')
+  for (const [mat, qty] of Object.entries(cost.materials)) {
+    if ((p.materials[mat] ?? 0) < qty) throw error('Insufficient materials')
+  }
+  p.gold -= cost.gold
+  for (const [mat, qty] of Object.entries(cost.materials)) {
+    p.materials[mat] -= qty
+  }
+  const next = current + 1
+  r.legendaryProgress[allyId] = next
+  let unlocked = false
+  if (next >= 5 && !r.allies.some((a) => a[0] === allyId)) {
+    r.allies.push([allyId, 1, 0, 0])
+    unlocked = true
+  }
+  return { player: p, roster: r, step: next, unlocked }
+}
+
+export function starSummon(
+  player: V2PlayerState,
+  roster: V2RosterState,
+  summonId: string
+): { player: V2PlayerState; roster: V2RosterState; star: number } {
+  const p = clone(player)
+  const r = clone(roster)
+  if (!SUMMON_BY_ID[summonId]) throw error('Summon unavailable')
+  const entry = r.summons.find((s) => s[0] === summonId)
+  if (!entry) throw error('Summon is not owned')
+  if (entry[1] >= 3) throw error('Maximum star')
+  const stoneHave = p.materials.summon_stone ?? 0
+  const scrapNeed = (entry[1] + 1) * 15
+  if (stoneHave >= 1) {
+    p.materials.summon_stone = stoneHave - 1
+  } else if ((p.materials.weapon_scrap ?? 0) >= scrapNeed) {
+    p.materials.weapon_scrap = (p.materials.weapon_scrap ?? 0) - scrapNeed
+  } else {
+    throw error('Insufficient materials')
+  }
+  entry[1]++
+  return { player: p, roster: r, star: entry[1] }
+}
 
 export function addWeapon(
   player: V2PlayerState,

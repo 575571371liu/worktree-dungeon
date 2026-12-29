@@ -8,6 +8,8 @@ import {
   buffLabel,
   esc,
   fmtNum,
+  formatSharedBonus,
+  formatSummonBrief,
   formatWeaponStats,
   labelOf,
   matLabel,
@@ -478,16 +480,38 @@ function renderGridTab() {
     `<button class="btn btn-sm" data-act="auto-grid" data-mode="${m.id}">${esc(ops ? m.ops : m.zh)}</button>`
   ).join('')
 
-  const classOpts = (catalog?.classes || []).map((c) =>
-    `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(labelOf(c, ops, c.id))}</option>`
-  ).join('')
+  const p = state.player
+  const classOpts = (catalog?.classes || []).map((c) => {
+    const lv = p.classLevels?.[c.id] || 1
+    const stageReq = Number(c.unlockStage) || 0
+    const lockTag = stageReq > p.unlockedStage ? ` (S${stageReq})` : ''
+    const doneTag = lv >= 20 ? ` ★${formatSharedBonus(c.shared, ops)}` : ''
+    return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`${labelOf(c, ops, c.id)} Lv${lv}/20${lockTag}${doneTag}`)}</option>`
+  }).join('')
+
+  const unlockedShared = (catalog?.classes || [])
+    .filter((c) => (p.classLevels?.[c.id] || 0) >= 20)
+    .reduce(
+      (acc, c) => {
+        acc.attack += c.shared?.attack || 0
+        acc.hp += c.shared?.hp || 0
+        acc.cap += c.shared?.cap || 0
+        acc.drop += c.shared?.drop || 0
+        return acc
+      },
+      { attack: 0, hp: 0, cap: 0, drop: 0 }
+    )
+  const sharedSummaryTxt = formatSharedBonus(unlockedShared, ops)
 
   const allyOptsFor = (slotIdx) => {
     const chosen = pre.allyIds[slotIdx]
     const otherChosen = new Set(pre.allyIds.filter((_, i) => i !== slotIdx))
     return (r.allies || []).map(([aid]) => {
+      const def = byId(catalog?.allies, aid)
       const dis = otherChosen.has(aid) ? 'disabled' : ''
-      return `<option value="${esc(aid)}" ${aid === chosen ? 'selected' : ''} ${dis}>${esc(allyLabel(aid))}</option>`
+      const rarTag = def?.legendary ? t('传奇', 'LEG') : (def?.rarity || '').toUpperCase()
+      const prefix = def ? `[${elementLabel(def.element)}·${rarTag}] ` : ''
+      return `<option value="${esc(aid)}" ${aid === chosen ? 'selected' : ''} ${dis}>${esc(prefix + allyLabel(aid))}</option>`
     }).join('')
   }
 
@@ -585,9 +609,27 @@ function renderGridTab() {
     const used = new Set([...(pre.mainSummonIds || []), ...(pre.subSummonIds || [])].filter((s) => s && s !== currentId))
     return `<option value="" ${!currentId ? 'selected' : ''}>-- ${t('空', 'Empty')} --</option>` +
       (r.summons || []).map(([sid, star]) => {
-        return `<option value="${esc(sid)}" ${sid === currentId ? 'selected' : ''} ${used.has(sid) ? 'disabled' : ''}>${esc(summonLabel(sid))} ${star}★</option>`
+        const def = byId(catalog?.summons, sid)
+        const brief = def ? ` (${formatSummonBrief(def, star, ops)})` : ''
+        return `<option value="${esc(sid)}" ${sid === currentId ? 'selected' : ''} ${used.has(sid) ? 'disabled' : ''}>${esc(summonLabel(sid))} ${star}★${esc(brief)}</option>`
       }).join('')
   }
+
+  const ownedSummonStarRows = (r.summons || []).length
+    ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border)">
+        <div class="row-between" style="margin-bottom:4px">
+          <span class="muted">${t('召唤升星 (0★→3★)', 'Summon Star Up (0*→3*)')}</span>
+          <span class="muted mono">${t('突破石', 'Tok')}:${p.materials?.summon_stone || 0} · ${t('碎片', 'Scrap')}:${p.materials?.weapon_scrap || 0}</span>
+        </div>
+        <div class="row" style="gap:4px">
+          ${(r.summons || []).map(([sid, star]) => {
+            const needScrap = (star + 1) * 15
+            const canStar = star < 3 && ((p.materials?.summon_stone || 0) >= 1 || (p.materials?.weapon_scrap || 0) >= needScrap)
+            return `<button class="btn btn-xs" data-act="summon-star" data-summon="${esc(sid)}" ${canStar ? '' : 'disabled'}>${esc(summonLabel(sid))} ${star}★${star < 3 ? ' ↑' : ''}</button>`
+          }).join('')}
+        </div>
+      </div>`
+    : ''
 
   const seraphicTxt = Array.isArray(g.seraphicElements) && g.seraphicElements.length > 0
     ? `×1.23 (${g.seraphicElements.map((e) => elementLabel(e)).join('/')})`
@@ -633,7 +675,7 @@ function renderGridTab() {
       </div>
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span></div>
+      <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span><span class="muted">${t('满级共享', 'Lv20')}: ${esc(sharedSummaryTxt)}</span></div>
       <div class="slot-row"><span class="muted">${t('主角', 'Hero')}</span><select class="inp" data-preset="class">${classOpts}</select></div>
       ${[0, 1, 2].map((i) => `<div class="slot-row"><span class="muted">${t('队友', 'Ally')} ${i + 1}</span><select class="inp" data-preset="ally" data-slot="${i}">${allyOptsFor(i)}</select></div>`).join('')}
     </div>
@@ -641,6 +683,7 @@ function renderGridTab() {
       <div class="card-title"><span>${t('召唤配置', 'Summons (2+4)')}</span><span class="muted">${t('全部自有', 'Owned only')}</span></div>
       ${pre.mainSummonIds.map((sid, i) => `<div class="slot-row"><span class="muted">${t('主召', 'Main')} ${i + 1}</span><select class="inp" data-preset="mainSummon" data-slot="${i}">${summonOptsFor(sid)}</select></div>`).join('')}
       ${pre.subSummonIds.map((sid, i) => `<div class="slot-row"><span class="muted">${t('副召', 'Sub')} ${i + 1}</span><select class="inp" data-preset="subSummon" data-slot="${i}">${summonOptsFor(sid)}</select></div>`).join('')}
+      ${ownedSummonStarRows}
     </div>`
 }
 
@@ -655,10 +698,49 @@ function renderForgeTab() {
     <div class="subtabs">
       <button class="btn btn-sm ${forgeSubTab === 'enhance' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="enhance">${t('强化养成', 'Enhance')}</button>
       <button class="btn btn-sm ${forgeSubTab === 'craft' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="craft">${t('工坊打造', 'Craft')}</button>
+      <button class="btn btn-sm ${forgeSubTab === 'legendary' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="legendary">${t('传奇伙伴', 'Elite')}</button>
     </div>`
 
   let mainContent = ''
-  if (forgeSubTab === 'craft') {
+  if (forgeSubTab === 'legendary') {
+    const legAllies = (catalog?.allies || []).filter((a) => a.legendary)
+    const stages = catalog?.legendaryStages || []
+    const stageLocked = (p.unlockedStage || 0) < 5
+    const rows = legAllies.map((a) => {
+      const step = Math.min(5, r.legendaryProgress?.[a.id] || 0)
+      const pctDone = Math.round((step / 5) * 100)
+      const done = step >= 5
+      const nextCost = done ? null : stages[step]
+      const matEntries = nextCost ? Object.entries(nextCost.materials || {}) : []
+      const enoughGold = nextCost ? (p.gold || 0) >= nextCost.gold : false
+      const enoughMats = nextCost ? matEntries.every(([m, qty]) => (p.materials?.[m] || 0) >= qty) : false
+      const canAdvance = !stageLocked && !done && enoughGold && enoughMats
+      const costTxt = nextCost
+        ? `${t('金币', 'Gold')} ${p.gold || 0}/${nextCost.gold} · ${matEntries.map(([m, qty]) => `${matLabel(m, ops)} ${p.materials?.[m] || 0}/${qty}`).join(' · ')}`
+        : t('已入队并收录图鉴', 'Unlocked and cataloged')
+      return `
+        <div class="craft-row">
+          <div class="row-between">
+            <span class="ellipsis"><strong>[${esc(elementLabel(a.element))}·${esc(weaponKindLabel(a.weaponKind))}] ${esc(labelOf(a, ops, a.id))}</strong>${a.chargeMax === 200 ? ' <span class="badge badge-warn mono">200%</span>' : ''}</span>
+            <span class="mono nowrap">${step}/5</span>
+          </div>
+          <div class="bar"><div class="bar-fill ${done ? 'bar-hp' : ''}" style="width:${pctDone}%"></div></div>
+          <div class="row-between">
+            <span class="muted mono ellipsis">${esc(costTxt)}</span>
+            <button class="btn btn-sm ${canAdvance ? 'btn-primary' : ''}" data-act="legendary-advance" data-ally="${esc(a.id)}" ${canAdvance ? '' : 'disabled'}>${done ? t('已完成', 'Done') : stageLocked ? 'S5' : t('推进阶段', 'Advance')}</button>
+          </div>
+        </div>`
+    }).join('')
+    mainContent = `
+      <div class="card">
+        <div class="card-title">
+          <span>${t('传奇伙伴制作 (5阶)', 'Elite Crafting (5 Steps)')}</span>
+          <span class="muted mono">${stageLocked ? t('S5 开放', 'Unlocks S5') : `${t('金币', 'Gold')}:${p.gold}`}</span>
+        </div>
+        ${stageLocked ? `<div class="stat-summary">${t('达成阶段 S5 后开放 6 位传奇伙伴长线制作（不进抽卡池）。', 'Reach Stage S5 to unlock 6 long-term elite companions (not in queue).')}</div>` : ''}
+        <div class="craft-list">${rows}</div>
+      </div>`
+  } else if (forgeSubTab === 'craft') {
     const craftables = (catalog?.weapons || [])
       .filter((w) => w.craftRecipe)
       .sort((a, b) => a.craftRecipe.stage - b.craftRecipe.stage || a.attack - b.attack)
@@ -839,8 +921,17 @@ function renderGachaTab() {
   })
   const pickOpts = picks.length
     ? picks.map((id) => {
-        const lbl = byId(catalog?.allies, id) ? allyLabel(id) : summonLabel(id)
-        return `<option value="${esc(id)}" ${id === selectedPickId ? 'selected' : ''}>${esc(lbl)}</option>`
+        const allyDef = byId(catalog?.allies, id)
+        if (allyDef) {
+          const tag = `[${elementLabel(allyDef.element)}·SSR${allyDef.chargeMax === 200 ? ' 200%' : ''}] `
+          return `<option value="${esc(id)}" ${id === selectedPickId ? 'selected' : ''}>${esc(tag + labelOf(allyDef, ops, id))}</option>`
+        }
+        const sumDef = byId(catalog?.summons, id)
+        if (sumDef) {
+          const tag = `[${elementLabel(sumDef.element)}·${t('召唤', 'Smn')}] `
+          return `<option value="${esc(id)}" ${id === selectedPickId ? 'selected' : ''}>${esc(tag + labelOf(sumDef, ops, id))} (${esc(formatSummonBrief(sumDef, 0, ops))})</option>`
+        }
+        return `<option value="${esc(id)}" ${id === selectedPickId ? 'selected' : ''}>${esc(id)}</option>`
       }).join('')
     : `<option value="">${t('已全部拥有', 'All owned')}</option>`
 
@@ -1104,8 +1195,14 @@ document.addEventListener('click', async (ev) => {
     case 'forge-craft':
       await dispatch({ type: 'forge.craft', weaponId: btn.dataset.weapon })
       break
+    case 'legendary-advance':
+      await dispatch({ type: 'legendary.advance', allyId: btn.dataset.ally })
+      break
+    case 'summon-star':
+      await dispatch({ type: 'summon.star', summonId: btn.dataset.summon })
+      break
     case 'forge-subtab':
-      forgeSubTab = btn.dataset.sub === 'craft' ? 'craft' : 'enhance'
+      forgeSubTab = btn.dataset.sub === 'craft' || btn.dataset.sub === 'legendary' ? btn.dataset.sub : 'enhance'
       render(true)
       break
     case 'gacha-pull':

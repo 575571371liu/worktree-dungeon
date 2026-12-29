@@ -18,7 +18,7 @@ import {
   executeBattleTurn,
   stepBattleTick
 } from './battle'
-import { craftWeapon, forgeWeapon, autoGrid, salvageAllWeapons, salvageWeapon } from './forge'
+import { advanceLegendary, craftWeapon, forgeWeapon, autoGrid, salvageAllWeapons, salvageWeapon, starSummon } from './forge'
 import { pullGacha, pickGacha, buyMedalItem } from './gacha'
 import { advanceFarm } from './farm'
 import { addFocusMinutes, awardAgentChest, archiveFocus } from './work-aura'
@@ -237,6 +237,27 @@ export function dispatchV2Action(
     case 'forge.auto': {
       s.roster = autoGrid(s.roster, action.mode)
       message = { zh: `已按 ${action.mode} 自动配盘。`, ops: `Auto-grid set (${action.mode}).` }
+      break
+    }
+    case 'legendary.advance': {
+      const res = advanceLegendary(s.player, s.roster, action.allyId)
+      s.player = res.player
+      s.roster = res.roster
+      const def = ALLY_BY_ID[action.allyId]
+      message = res.unlocked
+        ? { zh: `传奇伙伴 ${def?.name ?? action.allyId} 已觉醒入队！`, ops: `Legend ${def?.opsName ?? action.allyId} unlocked!` }
+        : { zh: `${def?.name ?? action.allyId} 推进至阶段 ${res.step}/5`, ops: `${def?.opsName ?? action.allyId} stage ${res.step}/5` }
+      break
+    }
+    case 'summon.star': {
+      const res = starSummon(s.player, s.roster, action.summonId)
+      s.player = res.player
+      s.roster = res.roster
+      const def = SUMMON_BY_ID[action.summonId]
+      message = {
+        zh: `${def?.name ?? action.summonId} 升星至 ${res.star}★`,
+        ops: `${def?.opsName ?? action.summonId} starred to ${res.star}*`
+      }
       break
     }
     case 'gacha.pull': {
