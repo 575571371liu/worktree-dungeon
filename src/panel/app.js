@@ -11,6 +11,7 @@ import {
   esc,
   fmtNum,
   formatSharedBonus,
+  formatSkillEffects,
   formatSummonBrief,
   formatWeaponStats,
   labelOf,
@@ -45,6 +46,7 @@ let confirmReset = false
 let logsExpanded = false
 let activeGridSlot = null
 let gridPickerElement = 'all'
+let inspectUnitKey = null
 
 let pointerDownInBody = false
 let selectFocused = false
@@ -436,11 +438,12 @@ function renderBattleTab() {
       const skName = labelOf(sk, ops, sk.id)
       const shortName = ops ? skName.split(' ')[0] : skName
       const cdBadge = cd > 0 ? `${cd}` : ''
-      const title = `${skName}${cd > 0 ? ` (${t('冷却', 'CD')} ${cd}T)` : ` (${t('就绪', 'Ready')})`}`
+      const effTxt = formatSkillEffects(sk.effects, ops)
+      const title = `${skName} (CD ${sk.cd}${t('回合', 'T')}${cd > 0 ? ` · ${t('剩', 'CD')} ${cd}` : ` · ${t('就绪', 'Ready')}`})：${effTxt}`
       if (canManual) {
         return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" ${cd > 0 ? 'disabled' : ''} title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
       }
-      return `<span class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></span>`
+      return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" data-act="inspect-battle-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
     }).join('')
 
     const guardBtnHtml = canManual
@@ -582,9 +585,31 @@ function renderGridTab() {
     return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`${labelOf(c, ops, c.id)} [${kindTag}] Lv.${lv}/20${lockTag}${doneTag}`)}</option>`
   }).join('')
   const curClassDef = byId(catalog?.classes, pre.classId)
-  const curClassSkillsHtml = (curClassDef?.skills || []).map((sk) =>
-    `<span class="skill-chip skill-${esc(sk.color)}"><span class="skill-chip-txt">${esc(labelOf(sk, ops, sk.id))}</span></span>`
-  ).join('')
+  const renderSkillPreviewStrip = (unitKey, def) => {
+    const skills = def?.skills || []
+    if (!skills.length) return ''
+    const isOpen = inspectUnitKey === unitKey
+    const chips = skills.map((sk) => {
+      const skName = labelOf(sk, ops, sk.id)
+      const effTxt = formatSkillEffects(sk.effects, ops)
+      return `<button class="skill-chip skill-${esc(sk.color)}" data-act="toggle-inspect-unit" data-key="${unitKey}" title="${esc(`${skName} (CD ${sk.cd}T)：${effTxt}`)}"><span class="skill-chip-txt">${esc(skName)}</span></button>`
+    }).join('')
+    const detailRows = isOpen
+      ? `<div class="skill-detail-box">
+          ${def?.chargeMax === 200 ? `<div class="skill-detail-tag">${t('特性：200% 双发必杀槽', 'Trait: 200% Double Burst Gauge')}</div>` : ''}
+          ${skills.map((sk, i) => `
+            <div class="skill-detail-row">
+              <span class="skill-dot skill-${esc(sk.color)}"></span>
+              <strong>[${i + 1}] ${esc(labelOf(sk, ops, sk.id))}</strong>
+              <span class="muted mono">CD ${sk.cd}${t('回', 'T')}</span>
+              <span class="skill-detail-eff">${esc(formatSkillEffects(sk.effects, ops))}</span>
+            </div>
+          `).join('')}
+        </div>`
+      : ''
+    return `<div class="skill-chip-row" style="margin:3px 0 4px">${chips}</div>${detailRows}`
+  }
+  const curClassSkillsHtml = renderSkillPreviewStrip('hero', curClassDef)
   const curMainWeapon = (r.weapons || []).find((w) => w[0] === pre.mainhandUid)
   const curMainDef = curMainWeapon ? byId(catalog?.weapons, curMainWeapon[1]) : null
   const heroLinkHint = curClassDef
@@ -763,11 +788,14 @@ function renderGridTab() {
       </div>
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span><span class="muted">${t('满级共享', 'Lv20')}: ${esc(sharedSummaryTxt)}</span></div>
+      <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span><span class="muted">${t('点技能看详情', 'Click skill for info')} · ${t('满级共享', 'Lv20')}: ${esc(sharedSummaryTxt)}</span></div>
       <div class="slot-row"><span class="muted">${t('主角', 'Hero')}</span><select class="inp" data-preset="class">${classOpts}</select></div>
-      ${curClassSkillsHtml ? `<div class="skill-chip-row" style="margin:4px 0">${curClassSkillsHtml}</div>` : ''}
+      ${curClassSkillsHtml}
       ${heroLinkHint ? `<div class="muted" style="margin-bottom:6px;font-size:11px">${heroLinkHint}</div>` : ''}
-      ${[0, 1, 2].map((i) => `<div class="slot-row"><span class="muted">${t('队友', 'Ally')} ${i + 1}</span><select class="inp" data-preset="ally" data-slot="${i}">${allyOptsFor(i)}</select></div>`).join('')}
+      ${[0, 1, 2].map((i) => {
+        const allyDef = byId(catalog?.allies, pre.allyIds[i])
+        return `<div class="slot-row"><span class="muted">${t('队友', 'Ally')} ${i + 1}</span><select class="inp" data-preset="ally" data-slot="${i}">${allyOptsFor(i)}</select></div>${renderSkillPreviewStrip(`ally${i}`, allyDef)}`
+      }).join('')}
     </div>
     <div class="card">
       <div class="card-title"><span>${t('10槽武器盘', 'Weapon Grid (10)')}</span><span class="muted">${t('点格子换装 · 切职业清空冲突主手', 'Click tile · Clears conflicting main')}</span></div>
@@ -1256,7 +1284,7 @@ function patchBattleLive() {
       if (chipEl) {
         chipEl.classList.toggle('on-cd', cd > 0)
         chipEl.classList.toggle('is-ready', cd === 0)
-        if (chipEl.tagName === 'BUTTON') chipEl.disabled = cd > 0 || Boolean(b.result) || u.hp <= 0
+        if (chipEl.dataset.act === 'cast-skill') chipEl.disabled = cd > 0 || Boolean(b.result) || u.hp <= 0
       }
       if (cdEl) cdEl.textContent = cd > 0 ? `${cd}` : ''
     }
@@ -1472,6 +1500,24 @@ document.addEventListener('click', async (ev) => {
       break
     case 'cast-skill':
       await dispatch({ type: 'battle.skill', unitIndex: Number(btn.dataset.unit), skillIndex: Number(btn.dataset.skill) })
+      break
+    case 'inspect-battle-skill': {
+      const uIdx = Number(btn.dataset.unit)
+      const sIdx = Number(btn.dataset.skill)
+      const u = state.battle?.units?.[uIdx]
+      const def = u ? (uIdx === 0 ? byId(catalog?.classes, u.id) : byId(catalog?.allies, u.id)) : null
+      const sk = def?.skills?.[sIdx]
+      if (u && sk) {
+        const who = unitDisplayName(u, uIdx)
+        const skName = labelOf(sk, opsMode(), sk.id)
+        const effTxt = formatSkillEffects(sk.effects, opsMode())
+        showToast(`${who} · ${skName} (CD ${sk.cd}${t('回', 'T')})：${effTxt}`, 'info')
+      }
+      break
+    }
+    case 'toggle-inspect-unit':
+      inspectUnitKey = inspectUnitKey === btn.dataset.key ? null : btn.dataset.key
+      render(true)
       break
     case 'cast-summon':
       await dispatch({ type: 'battle.summon', slotIndex: Number(btn.dataset.slot) })

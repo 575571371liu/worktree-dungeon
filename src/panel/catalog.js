@@ -204,3 +204,53 @@ export function formatSummonBrief(def, star, opsMode) {
   if (def.sub?.attack) parts.push(`${opsMode ? 'SubATK' : '副攻'}+${Math.round(def.sub.attack * 100)}%`)
   return parts.length ? parts.join('/') : '-'
 }
+
+export function formatSkillEffects(effects, opsMode) {
+  if (!Array.isArray(effects) || !effects.length) return '-'
+  const parts = []
+  let dmgHits = 0
+  let dmgPerHit = 0
+  const flushDmg = () => {
+    if (dmgHits <= 0) return
+    const multTxt = Number(dmgPerHit.toFixed(1))
+    if (dmgHits > 1) {
+      parts.push(opsMode ? `${dmgHits}x ${multTxt}x load` : `${dmgHits}段×${multTxt}倍伤害`)
+    } else {
+      parts.push(opsMode ? `${multTxt}x load` : `${multTxt}倍伤害`)
+    }
+    dmgHits = 0
+    dmgPerHit = 0
+  }
+  for (const e of effects) {
+    if (!e || !e.kind) continue
+    if (e.kind === 'damage') {
+      if (dmgHits > 0 && Math.abs(e.amount - dmgPerHit) < 0.001) {
+        dmgHits += 1
+      } else {
+        flushDmg()
+        dmgHits = 1
+        dmgPerHit = e.amount
+      }
+      continue
+    }
+    flushDmg()
+    const all = e.target === 'all'
+    switch (e.kind) {
+      case 'defenseDown': parts.push(opsMode ? `DEF-${Math.round(e.amount * 100)}%` : `破甲${Math.round(e.amount * 100)}%`); break
+      case 'attackDown': parts.push(opsMode ? `ATK-${Math.round(e.amount * 100)}%` : `降攻${Math.round(e.amount * 100)}%`); break
+      case 'delay': parts.push(opsMode ? `Delay -${e.amount}` : `推迟大招-${e.amount}格`); break
+      case 'extend': parts.push(opsMode ? `MaxCharge +${e.amount}` : `充能上限+${e.amount}`); break
+      case 'dispel': parts.push(opsMode ? `Dispel x${e.amount}` : `驱散敌方增益×${e.amount}`); break
+      case 'cleanse': parts.push(opsMode ? `${all ? 'All ' : ''}Cleanse x${e.amount}` : `${all ? '全队' : ''}净化×${e.amount}`); break
+      case 'taunt': parts.push(opsMode ? `Taunt ${e.amount}T` : `嘲讽护卫${e.amount}回合`); break
+      case 'endure': parts.push(opsMode ? `Endure x${e.amount}` : `免死×${e.amount}`); break
+      case 'evade': parts.push(opsMode ? `Evade x${e.amount}` : `闪避护罩×${e.amount}`); break
+      case 'shield': parts.push(opsMode ? `${all ? 'All ' : ''}Shield ${e.amount}` : `${all ? '全队' : '自身'}护盾${e.amount}`); break
+      case 'heal': parts.push(opsMode ? `${all ? 'All ' : ''}Heal ${Math.round(e.amount * 100)}%` : `${all ? '全队' : '自身'}回血${Math.round(e.amount * 100)}%`); break
+      case 'revive': parts.push(opsMode ? `Revive ${Math.round(e.amount * 100)}%` : `复活队友${Math.round(e.amount * 100)}%血`); break
+      case 'charge': parts.push(opsMode ? `${all ? 'All ' : ''}Burst +${e.amount}%` : `${all ? '全队' : '自身'}必杀+${e.amount}%`); break
+    }
+  }
+  flushDmg()
+  return parts.length ? parts.join('、') : '-'
+}
