@@ -63,6 +63,30 @@ export const SALVAGE_TIERS = [
   { id: 'sr', zh: 'SR及以下', ops: 'SR-' }
 ]
 
+export const RAID_TIER_GROUPS = [
+  { tier: 0, zh: 'T0 入门教学', ops: 'T0 Tutorial' },
+  { tier: 1, zh: 'T1 初阶领主', ops: 'T1 Starter Lords' },
+  { tier: 2, zh: 'T2 元素试炼与巨龙', ops: 'T2 Trials & Dragon' },
+  { tier: 3, zh: 'T3 中阶领主', ops: 'T3 Advanced Lords' },
+  { tier: 4, zh: 'T4 六大古龙', ops: 'T4 Ancient Dragons' },
+  { tier: 5, zh: 'T5 觉醒与高难', ops: 'T5 Awakened & High' },
+  { tier: 6, zh: 'T6 终局与无尽', ops: 'T6 Endgame & Endless' }
+]
+
+export const ENDLESS_AFFIX_FALLBACK = [
+  { id: 'iron_skin', name: '铁壁护甲', opsName: 'Iron shell' },
+  { id: 'frenzy', name: '狂暴增幅', opsName: 'Surge load' },
+  { id: 'ward', name: '坚固屏障', opsName: 'Dense ward' },
+  { id: 'surge', name: '高频充能', opsName: 'Fast cycle' }
+]
+
+export function endlessAffixLabel(layer, catalogAffixes, opsMode) {
+  const list = Array.isArray(catalogAffixes) && catalogAffixes.length > 0 ? catalogAffixes : ENDLESS_AFFIX_FALLBACK
+  const safe = Math.max(1, Math.floor(Number(layer) || 1))
+  const found = list[(safe - 1) % list.length]
+  return opsMode ? found.opsName : found.name
+}
+
 export function tr(opsMode, zh, ops) {
   return opsMode ? ops : zh
 }

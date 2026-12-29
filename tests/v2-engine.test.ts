@@ -16,7 +16,9 @@ import { CLASSES } from '../src/v2/content/classes'
 import { ALLIES, LEGENDARY_ALLIES, POOL_ALLIES } from '../src/v2/content/allies'
 import { PICK_IDS } from '../src/v2/content/gacha'
 import { SUMMONS } from '../src/v2/content/summons'
-import { RAIDS } from '../src/v2/content/raids'
+import { getEndlessScaling, RAIDS } from '../src/v2/content/raids'
+import { WEAPON_BY_ID } from '../src/content/weapons'
+import { updateRaidProgress } from '../src/v2/engine/progression'
 const random=()=>.99
 function initial():V2State {const preset={name:'A',classId:'novice',mainhandUid:'sword',gridUids:Array(9).fill(null),mainSummonIds:Array(2).fill(null),subSummonIds:Array(4).fill(null),allyIds:['aria','borin','celia']};return {
  player:{schemaVersion:2,rank:1,xp:0,classLevels:{},materials:{weapon_scrap:100,awakening_stone:100,gem_core:2},gold:0,stardust:0,medals:{bronze:0,silver:0,gold:0},focusChests:300,doubleRateCharge:0,doubleRatePullsLeft:0,pityPickCount:0,potionPool:{green:10,blue:10},farm:Array.from({length:4},()=>({cropId:'green_herb',progressMs:0})),settings:{opsDisguise:false,autoSalvageTier:'off',holdOugi:false,faEnabled:false},sleeping:false,unlockedStage:6,lastOfflineReport:null,lastSavedAt:0},
@@ -25,7 +27,7 @@ function initial():V2State {const preset={name:'A',classId:'novice',mainhandUid:
 }}
 function started(id='tutorial'):V2State {const s=initial();({player:s.player,battle:s.battle}=startRaidBattle(s.player,s.roster,s.battle,id,random));return s}
 describe('v2 engine',()=>{
- test('seed tables and bilingual labels cover intended roster',()=>{assert.equal(CLASSES.length,12);assert.equal(POOL_ALLIES.length,30);assert.equal(LEGENDARY_ALLIES.length,6);assert.equal(ALLIES.length,36);assert.equal(SUMMONS.length,14);assert.equal(RAIDS.length,8);for(const item of [...CLASSES,...ALLIES,...SUMMONS,...RAIDS])assert.ok(!/[\u3400-\u9fff]/.test(item.opsName))})
+ test('seed tables and bilingual labels cover intended roster',()=>{assert.equal(CLASSES.length,12);assert.equal(POOL_ALLIES.length,30);assert.equal(LEGENDARY_ALLIES.length,6);assert.equal(ALLIES.length,36);assert.equal(SUMMONS.length,14);assert.equal(RAIDS.length,32);for(const item of [...CLASSES,...ALLIES,...SUMMONS,...RAIDS])assert.ok(!/[\u3400-\u9fff]/.test(item.opsName))})
  test('four independent units, bounded potions and manual tick',()=>{const s=started(),original=JSON.stringify(s);assert.equal(s.battle.units.length,4);assert.deepEqual(s.battle.potionsLeft,{green:2,blue:1});const next=stepBattleTick(s.player,s.roster,s.battle,30000,0,random,0);assert.equal(next.battle.turn,1);assert.equal(JSON.stringify(s),original);s.battle.units[1].hp=100;const out=useBattlePotion(s.player,s.battle,'green',1,0);assert.ok(out.battle.units[1].hp>100);assert.equal(out.battle.units[0].hp,s.battle.units[0].hp);out.battle.boss!.noPotion=1;assert.throws(()=>useBattlePotion(out.player,out.battle,'green',1,0))})
  test('defense and hold charge change the manual turn',()=>{const s=started('lord');s.battle.holdOugi=true;s.battle.units[0].charge=100;const guarded=toggleGuardUnit(s.battle,0);guarded.units[0].taunt=2;const out=executeBattleTurn(s.player,s.roster,guarded,()=>0,0);assert.equal(out.battle.units[0].charge,100);assert.equal(out.battle.units[0].maxHp-out.battle.units[0].hp,120)})
  test('skill effects cap debuffs and apply delay and lengthening',()=>{const s=started('lord');s.roster.presets[0].classId='shadow';s.battle.units[0].id='shadow';s.battle.boss!.charge=2;let b=castUnitSkill(s.battle,s.roster,0,0,random,0);assert.equal(b.boss!.charge,1);b=castUnitSkill(b,s.roster,0,1,random,0);assert.equal(b.boss!.chargeMax,4);b.boss!.defenseDown=.4;b=castUnitSkill(b,s.roster,0,2,random,0);assert.equal(b.boss!.defenseDown,.5);assert.equal(b.boss!.attackDown,.2)})
@@ -212,6 +214,143 @@ describe('v2 engine',()=>{
   const won=executeBattleTurn(bState.player,bState.roster,bState.battle,random,10)
   assert.equal(won.battle.result,'won')
   assert.equal(won.player.classLevels.novice,2)
+ })
+
+ test('V2-P4 32 raids strictly align with ART_BRIEF.md section 8 and tier distribution',()=>{
+  const expectedIds=[
+   'tutorial',
+   'lord','lord_water_t1','lord_earth_t1','lord_wind_t1','lord_light_t1','lord_dark_t1',
+   'trial_fire','trial_water','trial_earth','trial_wind','dragon',
+   'lord2_fire','lord2_water','lord2_earth','lord_advanced','lord2_light','lord2_dark',
+   'ancient_fire','ancient_water','ancient','ancient_wind','ancient_light','ancient_dark',
+   'awakened_sovereign','ultimate','chaos_calamity','apex_dragon',
+   'genesis','trial_tower_guardian','endless','abyss_mimic'
+  ]
+  assert.equal(RAIDS.length,32)
+  assert.equal(new Set(RAIDS.map(r=>r.id)).size,32)
+  assert.deepEqual(RAIDS.map(r=>r.id).sort(),expectedIds.sort())
+  const byTier=(t:number)=>RAIDS.filter(r=>r.tier===t).length
+  assert.deepEqual([0,1,2,3,4,5,6].map(byTier),[1,6,5,6,6,4,4])
+  for(const raid of RAIDS){
+   assert.ok(!/[\u3400-\u9fff]/.test(raid.opsName),`CJK in raid opsName: ${raid.id}`)
+   assert.ok(WEAPON_BY_ID[raid.drops.weaponId],`Unknown primary drop ${raid.drops.weaponId} in ${raid.id}`)
+   for(const d of raid.dropPool??[])assert.ok(WEAPON_BY_ID[d.weaponId],`Unknown dropPool weapon ${d.weaponId} in ${raid.id}`)
+  }
+ })
+
+ test('T1 lord free summon drop adds summon first time and converts duplicate to summon_stone',()=>{
+  let s=started('lord_water_t1')
+  s.battle.boss!.hp=1
+  const first=executeBattleTurn(s.player,s.roster,s.battle,()=>0.01,10)
+  assert.equal(first.battle.result,'won')
+  assert.ok(first.roster.summons.some(x=>x[0]==='lord_water'))
+  let s2=started('lord_water_t1')
+  s2.roster.summons=[['lord_water',0]]
+  s2.battle.boss!.hp=1
+  const dup=executeBattleTurn(s2.player,s2.roster,s2.battle,()=>0.01,20)
+  assert.equal(dup.battle.result,'won')
+  assert.equal(dup.player.materials.summon_stone,1)
+ })
+
+ test('mono-element trial rejects mixed squad and accepts same-element squad',()=>{
+  const mixed=initial()
+  assert.throws(()=>startRaidBattle(mixed.player,mixed.roster,mixed.battle,'trial_tower_guardian',random,0))
+  const mono=initial()
+  mono.roster.allies=[['gwen',1,0,0],['kain',1,0,0],['valeria',1,0,0]]
+  mono.roster.presets[0].allyIds=['gwen','kain','valeria'] // fire + fire mainhand starter_sword
+  const ok=startRaidBattle(mono.player,mono.roster,mono.battle,'trial_tower_guardian',random,0)
+  assert.equal(ok.battle.activeRaidId,'trial_tower_guardian')
+  assert.equal(new Set(ok.battle.units.map(u=>u.element)).size,1)
+ })
+
+ test('endless dungeon scales by layer, rotates affixes, awards 5-layer chest and preserves best layer',()=>{
+  let s=initial()
+  s.battle.tribulationLayer=1
+  s.battle.tribulationBestLayer=5
+  const l1=startRaidBattle(s.player,s.roster,s.battle,'endless',random,0)
+  const l5=startRaidBattle(s.player,s.roster,{...s.battle,tribulationLayer:5},'endless',random,0)
+  assert.ok(l5.battle.boss!.maxHp>l1.battle.boss!.maxHp)
+  assert.ok(l5.battle.boss!.attack>l1.battle.boss!.attack)
+  assert.notEqual(getEndlessScaling(1).affix.id,getEndlessScaling(2).affix.id)
+  assert.equal(getEndlessScaling(1).affix.id,getEndlessScaling(5).affix.id)
+
+  // Clear layer 5 grants focus chest +1 and advances layer
+  l5.battle.boss!.hp=1
+  l5.player.focusChests=10
+  const won=executeBattleTurn(l5.player,s.roster,l5.battle,random,10)
+  assert.equal(won.battle.result,'won')
+  assert.equal(won.player.focusChests,11)
+  assert.equal(won.battle.tribulationBestLayer,5)
+  assert.equal(won.battle.tribulationLayer,6)
+  assert.ok(won.player.stardust>=20)
+
+  // Defeat never lowers tribulationBestLayer
+  let loseState=startRaidBattle(won.player,won.roster,won.battle,'endless',random,20)
+  loseState.battle.units.forEach(u=>{u.hp=1;u.attack=1;u.evade=0;u.endure=0})
+  let curLost={player:loseState.player,roster:won.roster,battle:loseState.battle}
+  for(let t=0;t<6&&!curLost.battle.result;t++)curLost=executeBattleTurn(curLost.player,curLost.roster,curLost.battle,random,30+t)
+  const lost=curLost
+  assert.equal(lost.battle.result,'lost')
+  assert.equal(lost.battle.tribulationBestLayer,5)
+
+  // tribulation.setLayer enforces bounds
+  const lostState={...lost,history:s.history}
+  const setOk=applyV2Action(lostState,{type:'tribulation.setLayer',layer:3},40)
+  assert.equal(setOk.battle.tribulationLayer,3)
+  assert.throws(()=>applyV2Action(lostState,{type:'tribulation.setLayer',layer:9},40))
+ })
+
+ test('progression unlocks across arbitrary tier clears',()=>{
+  const s=initial()
+  s.player.unlockedStage=0
+  updateRaidProgress(s.player,{tutorial:1})
+  assert.equal(s.player.unlockedStage,1)
+  updateRaidProgress(s.player,{tutorial:1,lord_water_t1:1})
+  assert.equal(s.player.unlockedStage,2)
+  updateRaidProgress(s.player,{tutorial:1,lord_water_t1:1,trial_fire:1})
+  assert.equal(s.player.unlockedStage,3)
+  updateRaidProgress(s.player,{tutorial:1,lord_water_t1:1,trial_fire:1,lord2_fire:1,lord2_water:1})
+  assert.equal(s.player.unlockedStage,4)
+  updateRaidProgress(s.player,{tutorial:1,lord_water_t1:1,trial_fire:1,lord2_fire:1,lord2_water:1,ancient_fire:1,ancient_water:1})
+  assert.equal(s.player.unlockedStage,5)
+  updateRaidProgress(s.player,{tutorial:1,lord_water_t1:1,trial_fire:1,lord2_fire:1,lord2_water:1,ancient_fire:1,ancient_water:1,chaos_calamity:1})
+  assert.equal(s.player.unlockedStage,6)
+ })
+
+ test('long-term 6-month to 1-year pacing simulation stays smooth with no deadlocks',()=>{
+  let s=initial()
+  s.player.unlockedStage=0
+  s.player.focusChests=0
+  s.player.gold=0
+  s.player.materials={}
+  s.player.rank=1
+  s.player.xp=0
+  ;({player:s.player,battle:s.battle}=startRaidBattle(s.player,s.roster,s.battle,'tutorial',random,0))
+  const milestones:string[]=[]
+  const dailyWorkMs=7*3600*1000 // 7h idle/work per day
+  let totalPulls=0
+  let s1Day=-1
+  for(let day=1;day<=180;day++){
+   // 7h offline/idle battle simulation with 2-worktree aura (+25%)
+   s=resolveOffline(s,dailyWorkMs,0.25,random,day*86400000)
+   if(s1Day<0 && s.player.unlockedStage>=1){s1Day=day;milestones.push(`Day ${day}: Stage 1 unlocked (clears=${s.battle.raidClears.tutorial??0})`)}
+   // Focus charging (3h->40 double-rate pulls) + 2 agent chests/day
+   s.player=addFocusMinutes(s.player,420)
+   s.player.focusChests=Math.min(999,s.player.focusChests+2)
+   if(s.player.focusChests>=10){
+    const pulled=pullGacha(s.player,s.roster,10,()=>0.42)
+    s.player=pulled.player
+    s.roster=pulled.roster
+    totalPulls+=10
+   }
+   if(day===30 || day===90 || day===180){
+    milestones.push(`Day ${day}: Lv.${s.player.rank}, Stage=${s.player.unlockedStage}, Gold=${s.player.gold}, Pulls=${totalPulls}, Pity=${s.player.pityPickCount}`)
+   }
+  }
+  console.log(`[pacing sim] ${milestones.join(' | ')}`)
+  assert.equal(s1Day,1,'Stage 0 -> 1 should be reachable on day 1')
+  assert.ok(s.player.gold>0,'Gold must grow cleanly')
+  assert.ok(totalPulls>=200 || s.player.pityPickCount>=200,'200-pull permanent pick should be reachable within 6 months')
  })
 
 })

@@ -105,6 +105,15 @@ export function dispatchV2Action(
       message = { zh: '已撤退并回到待命。', ops: 'Retreated to idle.' }
       break
     }
+    case 'tribulation.setLayer': {
+      const maxLayer = Math.max(1, s.battle.tribulationBestLayer + 1)
+      if (!Number.isInteger(action.layer) || action.layer < 1 || action.layer > maxLayer) {
+        throw error('Invalid layer')
+      }
+      s.battle.tribulationLayer = action.layer
+      message = { zh: `无尽地牢已调整至第 ${action.layer} 层。`, ops: `Endless layer set to ${action.layer}.` }
+      break
+    }
     case 'battle.skill': {
       s.battle = castUnitSkill(s.battle, s.roster, action.unitIndex, action.skillIndex, rng, now)
       message = { zh: '已施放技能。', ops: 'Skill executed.' }

@@ -3,9 +3,11 @@ import {
   AWAKE_PATHS,
   GEM2_OPTIONS,
   OMEN_RULE_LABELS,
+  RAID_TIER_GROUPS,
   SALVAGE_TIERS,
   TAB_DEFS,
   buffLabel,
+  endlessAffixLabel,
   esc,
   fmtNum,
   formatSharedBonus,
@@ -249,11 +251,33 @@ function renderBattleTab() {
   const r = state.roster
   const ops = opsMode()
   const raids = catalog?.raids || []
-  const raidOptions = raids.map((rd) => {
-    const locked = rd.stage > p.unlockedStage
-    const lbl = `${labelOf(rd, ops, rd.id)} (S${rd.stage}${locked ? ` · ${t('未开放', 'locked')}` : ''})`
-    return `<option value="${esc(rd.id)}" ${rd.id === selectedRaidId ? 'selected' : ''} ${locked ? 'disabled' : ''}>${esc(lbl)}</option>`
+  const raidOptions = RAID_TIER_GROUPS.map((grp) => {
+    const groupRaids = raids.filter((rd) => (rd.tier ?? 0) === grp.tier)
+    if (!groupRaids.length) return ''
+    const opts = groupRaids.map((rd) => {
+      const locked = rd.stage > p.unlockedStage
+      const lbl = `${labelOf(rd, ops, rd.id)} (S${rd.stage}${locked ? ` · ${t('未开放', 'locked')}` : ''})`
+      return `<option value="${esc(rd.id)}" ${rd.id === selectedRaidId ? 'selected' : ''} ${locked ? 'disabled' : ''}>${esc(lbl)}</option>`
+    }).join('')
+    return `<optgroup label="${esc(ops ? grp.ops : grp.zh)}">${opts}</optgroup>`
   }).join('')
+
+  const selRaid = byId(raids, selectedRaidId)
+  const curLayer = Math.max(1, b.tribulationLayer || 1)
+  const bestLayer = Math.max(0, b.tribulationBestLayer || 0)
+  const maxSelectableLayer = Math.max(1, bestLayer + 1)
+  const affixTxt = endlessAffixLabel(curLayer, catalog?.endlessAffixes, ops)
+  const specialRaidHint = selRaid?.endless
+    ? `<div class="raid-layer-bar">
+        <span class="mono">${t(`第 ${curLayer} 层 · 最高 ${bestLayer} 层`, `L${curLayer} · Best ${bestLayer}`)} <span class="badge">${esc(affixTxt)}</span></span>
+        <span class="row" style="gap:4px">
+          <button class="btn btn-xs" data-act="layer-dec" ${curLayer <= 1 ? 'disabled' : ''}>-1</button>
+          <button class="btn btn-xs" data-act="layer-inc" ${curLayer >= maxSelectableLayer ? 'disabled' : ''}>+1</button>
+        </span>
+      </div>`
+    : selRaid?.monoElement
+      ? `<div class="raid-hint">${t('纯色试炼：出战 4 人必须与主手同属性。', 'Mono trial: all 4 units must share one element.')}</div>`
+      : ''
 
   const nextHint = state.nextStageHint
     ? (ops ? state.nextStageHint.en : state.nextStageHint.zh)
@@ -292,14 +316,19 @@ function renderBattleTab() {
   const bossCard = boss
     ? `
       <div class="card">
-        <div class="row-between">
-          <div class="ellipsis"><strong>${esc(labelOf(bossRaid, ops, b.activeRaidId))}</strong> <span class="badge">${esc(elementLabel(boss.element))}</span></div>
-          <div class="mono nowrap">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
-        </div>
-        <div class="bar" style="margin:5px 0"><div class="bar-fill bar-boss" style="width:${bossHpPct}%"></div></div>
-        <div class="row-between" style="gap:8px">
-          <div class="pips nowrap">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
-          <div class="muted ellipsis">${bossBuffs.length ? esc(bossBuffs.join(' · ')) : t('无状态', 'No effects')}</div>
+        <div class="boss-head">
+          <img class="sprite-img sprite-boss" src="assets/bosses/${esc(b.activeRaidId)}.png" alt="" loading="lazy" onerror="this.style.display='none'">
+          <div style="min-width:0;flex:1">
+            <div class="row-between">
+              <div class="ellipsis"><strong>${esc(labelOf(bossRaid, ops, b.activeRaidId))}${bossRaid?.endless ? ` L${curLayer}` : ''}</strong> <span class="badge">${esc(elementLabel(boss.element))}</span></div>
+              <div class="mono nowrap">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
+            </div>
+            <div class="bar" style="margin:5px 0"><div class="bar-fill bar-boss" style="width:${bossHpPct}%"></div></div>
+            <div class="row-between" style="gap:8px">
+              <div class="pips nowrap">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
+              <div class="muted ellipsis">${bossBuffs.length ? esc(bossBuffs.join(' · ')) : t('无状态', 'No effects')}</div>
+            </div>
+          </div>
         </div>
         ${statusSlotHtml}
       </div>`
@@ -349,20 +378,28 @@ function renderBattleTab() {
     </div>`
 
   const pre = activePreset()
-  const unitRows = (b.units || []).map((u, idx) => {
+  const unitCards = (b.units || []).map((u, idx) => {
     const hpRatio = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)))
     const chgRatio = Math.max(0, Math.min(100, Math.round((u.charge / Math.max(1, u.chargeMax)) * 100)))
     const def = idx === 0 ? byId(catalog?.classes, u.id) : byId(catalog?.allies, u.id)
     const skills = def?.skills || []
-    const manualHtml = !b.faEnabled && boss && !b.result && u.hp > 0
-      ? `<div class="row" style="margin-top:2px">
-          ${skills.map((sk, sIdx) => {
-            const cd = u.skillCds?.[sIdx] || 0
-            return `<button class="btn btn-sm skill-${sk.color}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" ${cd > 0 ? 'disabled' : ''}>[${sIdx + 1}] ${esc(labelOf(sk, ops, sk.id))}${cd > 0 ? ` (${cd})` : ''}</button>`
-          }).join('')}
-          <button class="btn btn-sm ${u.guard ? 'btn-active' : ''}" data-act="guard-unit" data-unit="${idx}">${u.guard ? t('已防', 'Guarded') : t('防', 'Guard')}</button>
-        </div>`
-      : ''
+    const canManual = !b.faEnabled && boss && !b.result && u.hp > 0
+    const skillChipsHtml = skills.map((sk, sIdx) => {
+      const cd = u.skillCds?.[sIdx] || 0
+      const skName = labelOf(sk, ops, sk.id)
+      const shortName = ops ? skName.split(' ')[0] : skName
+      const cdBadge = cd > 0 ? `${cd}` : ''
+      const title = `${skName}${cd > 0 ? ` (${t('冷却', 'CD')} ${cd}T)` : ` (${t('就绪', 'Ready')})`}`
+      if (canManual) {
+        return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" ${cd > 0 ? 'disabled' : ''} title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span>${cdBadge ? `<span class="skill-chip-cd mono">${cdBadge}</span>` : ''}</button>`
+      }
+      return `<span class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span>${cdBadge ? `<span class="skill-chip-cd mono">${cdBadge}</span>` : ''}</span>`
+    }).join('')
+
+    const guardBtnHtml = canManual
+      ? `<button class="btn btn-xs ${u.guard ? 'btn-active' : ''}" data-act="guard-unit" data-unit="${idx}">${u.guard ? t('已防', 'GRD') : t('防', 'Guard')}</button>`
+      : `<span class="mono muted" style="font-size:10px">${hpRatio}%</span>`
+
     const tags = [
       u.guard ? t('防御', 'GRD') : '',
       u.taunt > 0 ? `${t('嘲讽', 'TNT')}${u.taunt}` : '',
@@ -371,24 +408,31 @@ function renderBattleTab() {
       u.evade > 0 ? `${t('闪避', 'EVD')}${u.evade}` : '',
       ...(u.debuffs || []).map((db) => buffLabel(db, ops))
     ].filter(Boolean)
+    const statusText = tags.length ? tags.join(' · ') : t('无状态', 'Normal')
+    const chargeText = u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`
 
     return `
-      <div class="unit-row">
-        <div class="unit-head">
-          <div class="ellipsis">
-            <strong>${esc(unitDisplayName(u, idx))}</strong>
-            <span class="muted">${esc(elementLabel(u.element))}</span>
+      <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''}">
+        <div class="unit-card-head">
+          <div class="ellipsis unit-name-wrap">
+            <img class="sprite-img sprite-unit" src="assets/${idx === 0 ? 'classes' : 'allies'}/${esc(u.id)}.png" alt="" loading="lazy" onerror="this.style.display='none'">
+            <strong class="ellipsis">${esc(unitDisplayName(u, idx))}</strong>
+            <span class="unit-el">${esc(elementLabel(u.element))}</span>
           </div>
-          <div style="min-width:0">
-            <div class="bar"><div class="bar-fill bar-hp" style="width:${hpRatio}%"></div></div>
-            <div class="muted mono unit-sub" title="${esc(`${fmtNum(u.hp)}/${fmtNum(u.maxHp)}${tags.length ? ` · ${tags.join(' ')}` : ''}`)}">${fmtNum(u.hp)}/${fmtNum(u.maxHp)}${tags.length ? ` · ${esc(tags.join(' '))}` : ''}</div>
-          </div>
-          <div style="min-width:0">
-            <div class="bar"><div class="bar-fill bar-charge" style="width:${chgRatio}%"></div></div>
-            <div class="muted mono unit-sub">${u.charge}/${u.chargeMax}</div>
-          </div>
+          ${guardBtnHtml}
         </div>
-        ${manualHtml}
+        <div class="skill-chip-row">${skillChipsHtml}</div>
+        <div class="meter-row">
+          <span class="meter-lbl">${t('生命', 'HP')}</span>
+          <div class="bar grow"><div class="bar-fill bar-hp" style="width:${hpRatio}%"></div></div>
+          <span class="meter-val mono">${fmtNum(u.hp)}/${fmtNum(u.maxHp)}</span>
+        </div>
+        <div class="meter-row">
+          <span class="meter-lbl">${t('必杀', 'Bst')}</span>
+          <div class="bar grow"><div class="bar-fill bar-charge" style="width:${chgRatio}%"></div></div>
+          <span class="meter-val mono">${chargeText}</span>
+        </div>
+        <div class="unit-status-line muted" title="${esc(statusText)}">${esc(statusText)}</div>
       </div>`
   }).join('')
 
@@ -424,11 +468,12 @@ function renderBattleTab() {
         <button class="btn btn-primary" data-act="raid-start">${t('开战', 'Start')}</button>
         <button class="btn" data-act="raid-stop" ${!b.activeRaidId ? 'disabled' : ''}>${t('撤退', 'Stop')}</button>
       </div>
+      ${specialRaidHint}
       <div class="muted" style="margin-top:4px">${t('下一阶段', 'Next stage')}: ${esc(nextHint)}</div>
     </div>
     ${bossCard}
     ${controlBar}
-    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}</span><span class="muted">${t('无后排', 'No backline')}</span></div>${unitRows}</div>` : ''}
+    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}</span><span class="muted">${b.faEnabled ? t('技能自动循环', 'Auto skill cycle') : t('点击技能手操', 'Click skills to cast')}</span></div><div class="squad-grid-2x2">${unitCards}</div></div>` : ''}
     ${manualSummonHtml}
     ${turnBtn}
     ${consumablesCard}
@@ -537,7 +582,7 @@ function renderGridTab() {
           <span class="mono">${esc(badgeText)}</span>
           <span class="wgrid-el">${esc(elementLabel(def.element))}</span>
         </div>
-        <div class="wgrid-ico">${esc(kindTxt)}</div>
+        <div class="wgrid-ico"><img class="sprite-img sprite-weapon" src="assets/weapons/${esc(def.id)}.png" alt="" loading="lazy" onerror="this.style.display='none'"><span>${esc(kindTxt)}</span></div>
         <div class="wgrid-name">${esc(weaponLabel(defId))}</div>
         <div class="wgrid-meta mono">${star}★ Lv${slv}</div>
       </button>`
@@ -1087,6 +1132,8 @@ document.addEventListener('click', async (ev) => {
       render(true)
       break
     case 'toggle-ops':
+      toastData = null
+      renderToast()
       await dispatch({ type: 'settings.set', settings: { opsDisguise: !opsMode() } })
       break
     case 'toggle-sleep':
@@ -1098,6 +1145,17 @@ document.addEventListener('click', async (ev) => {
     case 'raid-stop':
       await dispatch({ type: 'raid.stop' })
       break
+    case 'layer-dec': {
+      const cur = Math.max(1, state.battle.tribulationLayer || 1)
+      if (cur > 1) await dispatch({ type: 'tribulation.setLayer', layer: cur - 1 })
+      break
+    }
+    case 'layer-inc': {
+      const cur = Math.max(1, state.battle.tribulationLayer || 1)
+      const maxL = Math.max(1, (state.battle.tribulationBestLayer || 0) + 1)
+      if (cur < maxL) await dispatch({ type: 'tribulation.setLayer', layer: cur + 1 })
+      break
+    }
     case 'toggle-fa':
       await dispatch({ type: 'battle.fa', enabled: !state.battle.faEnabled })
       break
@@ -1280,6 +1338,7 @@ document.addEventListener('change', async (ev) => {
 
   if (el.dataset.sel === 'raid') {
     selectedRaidId = el.value
+    render(true)
     return
   }
   if (el.dataset.sel === 'star-mat') {

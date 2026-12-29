@@ -232,6 +232,201 @@ body.ops-mode .wgrid-ico {
   display: none;
 }
 
+.sprite-img {
+  image-rendering: pixelated;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.sprite-boss {
+  width: 56px;
+  height: 56px;
+}
+
+.sprite-unit {
+  width: 24px;
+  height: 24px;
+  vertical-align: middle;
+  margin-right: 4px;
+}
+
+.sprite-weapon {
+  width: 24px;
+  height: 24px;
+}
+
+body.ops-mode .sprite-img {
+  display: none !important;
+}
+
+.boss-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.unit-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.squad-grid-2x2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.unit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 5px;
+  background: var(--surface-2);
+}
+
+.unit-card.el-fire { border-left-color: #dc2626; }
+.unit-card.el-water { border-left-color: #2563eb; }
+.unit-card.el-earth { border-left-color: #d97706; }
+.unit-card.el-wind { border-left-color: #16a34a; }
+.unit-card.el-light { border-left-color: #eab308; }
+.unit-card.el-dark { border-left-color: #7c3aed; }
+.unit-card.unit-dead { opacity: 0.52; }
+
+body.ops-mode .unit-card {
+  border-left-width: 1px;
+  border-left-color: var(--border);
+}
+
+.unit-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-height: 18px;
+}
+
+.unit-el {
+  font-size: 10px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.skill-chip-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+}
+
+.skill-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  height: 20px;
+  padding: 0 3px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: 3px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1;
+}
+
+button.skill-chip {
+  cursor: pointer;
+}
+
+button.skill-chip:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.skill-chip.skill-red { border-left-color: var(--skill-red); }
+.skill-chip.skill-yellow { border-left-color: var(--skill-yellow); }
+.skill-chip.skill-blue { border-left-color: var(--skill-blue); }
+.skill-chip.skill-green { border-left-color: var(--skill-green); }
+
+.skill-chip.on-cd {
+  opacity: 0.55;
+  background: var(--surface-2);
+}
+
+.skill-chip-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-chip-cd {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.meter-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 14px;
+}
+
+.meter-lbl {
+  width: 24px;
+  font-size: 10px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.meter-val {
+  font-size: 10px;
+  color: var(--fg);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.unit-status-line {
+  height: 15px;
+  line-height: 15px;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.raid-layer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.raid-hint {
+  margin-top: 6px;
+  padding: 4px 6px;
+  background: var(--info-bg);
+  color: var(--info-fg);
+  border-radius: 4px;
+  font-size: 11px;
+}
+
 .wgrid-top {
   display: flex;
   align-items: center;

@@ -2,7 +2,7 @@ import { error } from './errors'
 import { buildGridV2, chargeForHits, resolveGridHit, rollNormalHits, type GridAura, type GridV2 } from '../../engine/grid-v2'
 import { ALLY_BY_ID } from '../content/allies'
 import { CLASS_BY_ID, type SkillEffect } from '../content/classes'
-import { RAID_BY_ID, type OmenDef } from '../content/raids'
+import { getEndlessScaling, RAID_BY_ID, type OmenDef } from '../content/raids'
 import { SUMMON_BY_ID } from '../content/summons'
 import { WEAPON_BY_ID } from '../../content/weapons'
 import type { V2BattleLogEntry, V2BattleState, V2PlayerState, V2RosterState } from '../protocol'
@@ -82,6 +82,12 @@ export function startRaidBattle(
   const p = copy(player)
   const b = copy(battle)
   const party = buildParty(p, roster)
+  if (raid.monoElement) {
+    const elems = new Set(party.units.map((u) => u.element))
+    if (elems.size !== 1) {
+      throw error('Mono-element trial requires all 4 units to share one element.')
+    }
+  }
   b.activeRaidId = raidId
   b.units = party.units
   b.turn = 1
@@ -98,20 +104,36 @@ export function startRaidBattle(
   }
   p.potionPool.green -= b.potionsLeft.green
   p.potionPool.blue -= b.potionsLeft.blue
+  let bossHp = raid.hp
+  let bossAtk = raid.attack
+  let startCharge = 0
+  const initialBuffs: string[] = []
+  let startNoteZh = ''
+  let startNoteOps = ''
+  if (raid.endless) {
+    const scaling = getEndlessScaling(Math.max(1, b.tribulationLayer || 1))
+    b.tribulationLayer = scaling.layer
+    bossHp = Math.round(raid.hp * scaling.hpMult)
+    bossAtk = Math.round(raid.attack * scaling.atkMult)
+    startCharge = Math.min(raid.chargeMax - 1, scaling.affix.startCharge)
+    if (scaling.affix.buff) initialBuffs.push(scaling.affix.buff)
+    startNoteZh = ` · 第${scaling.layer}层(${scaling.affix.name})`
+    startNoteOps = ` · L${scaling.layer}(${scaling.affix.opsName})`
+  }
   b.boss = {
-    hp: raid.hp,
-    maxHp: raid.hp,
-    attack: raid.attack,
+    hp: bossHp,
+    maxHp: bossHp,
+    attack: bossAtk,
     element: raid.element,
-    charge: 0,
+    charge: startCharge,
     chargeMax: raid.chargeMax,
     defenseDown: 0,
     attackDown: 0,
-    buffs: [],
+    buffs: initialBuffs,
     vulnerable: 0,
     noPotion: 0
   }
-  pushBattleLog(b, now, `开始挑战 ${raid.name}`, `Started ${raid.opsName}`, 'info')
+  pushBattleLog(b, now, `开始挑战 ${raid.name}${startNoteZh}`, `Started ${raid.opsName}${startNoteOps}`, 'info')
   return { player: p, battle: b }
 }
 
@@ -496,6 +518,33 @@ export function executeBattleTurn(
         dropTextZh = `，掉落${wName}`
         dropTextOps = `, drop ${droppedWeaponId}`
       }
+    }
+    if (raid.summonDropId && rng() < (raid.summonDropChance ?? 0.08)) {
+      const sDef = SUMMON_BY_ID[raid.summonDropId]
+      const alreadyOwned = r.summons.some((x) => x[0] === raid.summonDropId)
+      if (alreadyOwned) {
+        p.materials.summon_stone = (p.materials.summon_stone ?? 0) + 1
+        dropTextZh += `，${sDef?.name ?? raid.summonDropId}转化为召唤突破石+1`
+        dropTextOps += `, ${sDef?.opsName ?? raid.summonDropId} converted to smn_tok+1`
+      } else {
+        r.summons.push([raid.summonDropId, 0])
+        dropTextZh += `，获得召唤兽${sDef?.name ?? raid.summonDropId}！`
+        dropTextOps += `, gained ${sDef?.opsName ?? raid.summonDropId}!`
+      }
+    }
+    if (raid.endless) {
+      const clearedLayer = Math.max(1, b.tribulationLayer || 1)
+      const dustGain = Math.min(200, 10 + clearedLayer * 2)
+      p.stardust += dustGain
+      dropTextZh += `，星尘+${dustGain}`
+      dropTextOps += `, dust+${dustGain}`
+      if (clearedLayer % 5 === 0) {
+        p.focusChests = Math.min(999, p.focusChests + 1)
+        dropTextZh += `，专注宝箱+1`
+        dropTextOps += `, crate+1`
+      }
+      b.tribulationBestLayer = Math.max(b.tribulationBestLayer, clearedLayer)
+      b.tribulationLayer = clearedLayer + 1
     }
     pushBattleLog(
       b,

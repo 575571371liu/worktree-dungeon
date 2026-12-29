@@ -1,13 +1,14 @@
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { ELEMENT_META, ELEMENTS, TERMS, WEAPON_KIND_META, WEAPON_KINDS } from '../content/elements'
 import { WEAPON_SERIES_META, WEAPONS } from '../content/weapons'
-import { getProgression, type Stage } from '../engine/progression'
+import { getProgression } from '../engine/progression'
 import { createSeededRng, DEFAULT_RNG_SEED } from '../engine/rng'
 import { ALLIES } from '../v2/content/allies'
 import { CLASSES } from '../v2/content/classes'
 import { CROPS } from '../v2/content/farm'
 import { GACHA_RATES, MEDAL_SHOP, PICK_IDS } from '../v2/content/gacha'
-import { RAID_BY_ID, RAIDS } from '../v2/content/raids'
+import { ENDLESS_AFFIXES, RAID_BY_ID, RAIDS } from '../v2/content/raids'
+import { countProgressFacts } from '../v2/engine/progression'
 import { SUMMONS } from '../v2/content/summons'
 import { V2Error } from '../v2/engine/errors'
 import { LEGENDARY_STAGES } from '../v2/engine/forge'
@@ -113,16 +114,7 @@ export class V2WorkerRuntime {
     }))
     const auraBonus = workAura(worktrees.length)
     const clears = this.state.battle.raidClears
-    const progression = getProgression({
-      level: this.state.player.rank,
-      tutorialCleared: !!clears.tutorial,
-      t1Clears: clears.lord ? 1 : 0,
-      dragonCleared: !!clears.dragon,
-      t3Clears: clears.lord_advanced ? 1 : 0,
-      ancientClears: clears.ancient ? 1 : 0,
-      t5Clears: clears.ultimate ? 1 : 0,
-      unlockedStage: this.state.player.unlockedStage as Stage
-    })
+    const progression = getProgression(countProgressFacts(this.state.player, clears))
 
     // Compact payload keeps state.sync/state.get strictly < 32 KiB even at 300 weapons.
     return {
@@ -179,6 +171,7 @@ export class V2WorkerRuntime {
       legendaryStages: LEGENDARY_STAGES,
       summons: SUMMONS,
       raids: RAIDS,
+      endlessAffixes: ENDLESS_AFFIXES,
       gachaRates: GACHA_RATES,
       pickIds: PICK_IDS,
       medalShop: MEDAL_SHOP,

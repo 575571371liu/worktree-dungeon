@@ -181,7 +181,7 @@ describe('v2 worker & persistence', () => {
       assert.equal(catRes.classes.length, 12)
       assert.equal(catRes.allies.length, 36)
       assert.equal(catRes.summons.length, 14)
-      assert.equal(catRes.raids.length, 8)
+      assert.equal(catRes.raids.length, 32)
 
       const startRes = (await mock.handlers.get('action.dispatch')!({
         type: 'raid.start',
@@ -259,6 +259,9 @@ describe('v2 worker & persistence', () => {
       summons: SUMMONS.map((s) => s.id),
       bosses: RAIDS.map((r) => r.id)
     }
+    state.battle.raidClears = Object.fromEntries(RAIDS.map((r, i) => [r.id, i + 1]))
+    state.battle.tribulationLayer = 25
+    state.battle.tribulationBestLayer = 30
     state.player.materials = {
       basic: 100,
       lord_core: 50,

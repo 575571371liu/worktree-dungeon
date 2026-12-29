@@ -23,6 +23,7 @@ export type V2BattleState = { schemaVersion: 2; activeRaidId: string | null; tri
 export type V2HistoryState = { schemaVersion: 2; records: { worktree: string; minutes: number; at: number }[]; codex: { weapons: string[]; allies: string[]; summons: string[]; bosses: string[] } }
 export type V2Action =
   | { type: 'raid.start'; raidId: string } | { type: 'raid.stop' }
+  | { type: 'tribulation.setLayer'; layer: number }
   | { type: 'battle.skill'; unitIndex: number; skillIndex: number }
   | { type: 'battle.summon'; slotIndex: number } | { type: 'battle.potion'; kind: 'green' | 'blue'; targetIndex?: number }
   | { type: 'battle.guard'; unitIndex: number } | { type: 'battle.guardAll' } | { type: 'battle.turn' }
