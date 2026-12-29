@@ -16,6 +16,7 @@ export function createV2State(now: number, seed: number): V2State {
       rank: 1,
       xp: 0,
       classLevels: { novice: 1 },
+      classXp: {},
       materials: {},
       gold: 0,
       stardust: 0,

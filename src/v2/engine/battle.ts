@@ -8,11 +8,11 @@ import { WEAPON_BY_ID } from '../../content/weapons'
 import type { V2BattleLogEntry, V2BattleState, V2PlayerState, V2RosterState } from '../protocol'
 import { buildParty } from './party'
 import { addWeapon } from './forge'
-import { updateRaidProgress } from './progression'
+import { grantPlayerAndClassXp, updateRaidProgress } from './progression'
 
 const MAX_BATTLE_LOGS = 20
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
-const omen = (o: OmenDef, kind: 'hp' | 'charge') => ({ id: o.id, kind, cancelRule: o.cancelRule, damage: o.damage, hits: o.hits, progress: 0 })
+const omen = (o: OmenDef, kind: 'hp' | 'charge') => ({ id: o.id, kind, cancelRule: o.cancelRule, damage: o.damage, hits: o.hits, ...(o.aoe ? { aoe: true } : {}), progress: 0 })
 const advance = (b: V2BattleState, kind: 'hits' | 'damage' | 'burstChain' | 'dispel', n: number) => {
   if (b.pendingOmen?.cancelRule.kind === kind) b.pendingOmen.progress += n
 }
@@ -404,15 +404,18 @@ export function executeBattleTurn(
     pushBattleLog(b, now, `成功解除 ${raid.name} 预警`, `Cleared ${raid.opsName} warning`, 'good')
   }
 
+  boss.noPotion = Math.max(0, boss.noPotion - 1)
   const bossAtkMult = boss.buffs.includes('atk_up') ? 1.25 : 1
   if (boss.hp > 0) {
     if (b.pendingOmen) {
       const pending = b.pendingOmen
       const target = b.units.findIndex((u) => u.hp > 0 && u.taunt > 0)
       const alive = b.units.map((u, i) => (u.hp > 0 ? i : -1)).filter((i) => i >= 0)
-      const index = target >= 0 ? target : alive[Math.floor(rng() * alive.length)]
-      for (let n = 0; n < pending.hits; n++) {
-        strike(b, index, pending.damage * bossAtkMult * (1 - boss.attackDown), grid.lowHpDefense)
+      const targets = pending.aoe ? alive : [target >= 0 ? target : alive[Math.floor(rng() * alive.length)]]
+      for (const index of targets) {
+        for (let n = 0; n < pending.hits; n++) {
+          strike(b, index, pending.damage * bossAtkMult * (1 - boss.attackDown), grid.lowHpDefense)
+        }
       }
       if (pending.kind === 'charge') boss.charge = 0
       const def = [raid.chargeOmen, ...raid.hpTriggers.map((x) => x.omen)].find((x) => x.id === pending.id)
@@ -468,25 +471,14 @@ export function executeBattleTurn(
   b.guardAllQueued = false
   b.summonCds = b.summonCds.map((x) => Math.max(0, x - 1))
   boss.vulnerable = Math.max(0, boss.vulnerable - 1)
-  boss.noPotion = Math.max(0, boss.noPotion - 1)
   b.turn++
 
   if (boss.hp <= 0) {
     b.result = 'won'
     b.respawnMs = 1500
     b.raidClears[raid.id] = (b.raidClears[raid.id] ?? 0) + 1
-    p.xp += raid.xp
-    while (p.xp >= p.rank * 100) {
-      p.xp -= p.rank * 100
-      p.rank++
-    }
     const activeClassId = r.presets[r.activePresetIndex]?.classId
-    if (activeClassId && CLASS_BY_ID[activeClassId]) {
-      const curLv = p.classLevels[activeClassId] ?? 1
-      if (curLv < 20) {
-        p.classLevels[activeClassId] = Math.min(20, curLv + 1)
-      }
-    }
+    grantPlayerAndClassXp(p, activeClassId && CLASS_BY_ID[activeClassId] ? activeClassId : undefined, raid.xp)
     p.gold += raid.gold
     p.materials[raid.drops.material] = (p.materials[raid.drops.material] ?? 0) + raid.drops.amount
     let dropTextZh = ''

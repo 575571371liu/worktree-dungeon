@@ -217,7 +217,7 @@ function renderTopbar() {
   const raidName = b.activeRaidId ? raidLabel(b.activeRaidId) : t('待命', 'Idle')
   const html = `
     <div class="topbar-info">
-      <span class="badge badge-info mono">Lv.${p.rank} · S${p.unlockedStage}</span>
+      <span class="badge badge-info mono" title="${t('经验', 'XP')}: ${p.xp} / ${Math.round(400 * Math.pow(Math.max(1, p.rank), 1.65))}">Lv.${p.rank} · S${p.unlockedStage}</span>
       <span class="badge">${esc(raidName)}${b.activeRaidId ? ` T${b.turn}` : ''}</span>
       <span class="badge badge-good">${t('专注', 'Aura')} +${auraPct}%</span>
       <span class="badge badge-warn mono">${p.focusChests}${t('匣', 'q')}</span>
@@ -307,7 +307,7 @@ function renderBattleTab() {
               t('强力攻击', 'Heavy load')
             )
           : t('强力攻击', 'Heavy load')
-        return `<div class="boss-status-slot boss-status-omen">${t('预警', 'ALERT')}: ${esc(omenName)} · ${t('解除', 'Cancel')}: ${esc(ruleName)} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})</div>`
+        return `<div class="boss-status-slot boss-status-omen">${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : ''}${esc(omenName)} · ${t('解除', 'Cancel')}: ${esc(ruleName)} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})</div>`
       })()
     : b.result
       ? `<div class="boss-status-slot boss-status-result">${b.result === 'won' ? t('已胜利，准备下一轮…', 'Cleared, restarting…') : t('战败重整中…', 'Wiped, regrouping…')}</div>`
@@ -531,7 +531,7 @@ function renderGridTab() {
     const stageReq = Number(c.unlockStage) || 0
     const lockTag = stageReq > p.unlockedStage ? ` (S${stageReq})` : ''
     const doneTag = lv >= 20 ? ` ★${formatSharedBonus(c.shared, ops)}` : ''
-    return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`${labelOf(c, ops, c.id)} Lv${lv}/20${lockTag}${doneTag}`)}</option>`
+    return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`${labelOf(c, ops, c.id)} Lv.${lv}/20${lv < 20 ? ` (${p.classXp?.[c.id] || 0}/${Math.round(120 * Math.pow(Math.max(1, lv), 1.5))})` : ''}${lockTag}${doneTag}`)}</option>`
   }).join('')
 
   const unlockedShared = (catalog?.classes || [])

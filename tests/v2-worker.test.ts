@@ -14,6 +14,7 @@ import {
   KEY_PLAYER,
   KEY_ROSTER,
   loadV2Shards,
+  validateV2Save,
   saveV2Shards
 } from '../src/worker/persistence'
 import activate, { deactivate, V2WorkerRuntime } from '../src/worker/main'
@@ -368,4 +369,16 @@ describe('v2 worker & persistence', () => {
       }
     }
   })
+})
+
+describe('legacy class experience compatibility',()=>{
+ test('imports old saves and rejects invalid class experience',()=>{
+  const state=createV2State(0,1)
+  const old=JSON.parse(JSON.stringify(state));delete old.player.classXp
+  const result=validateV2Save(old,0)
+  assert.equal(result.ok,true)
+  if(result.ok) assert.deepEqual(result.state.player.classXp,{})
+  old.player.classXp={novice:-1}
+  assert.equal(validateV2Save(old,0).ok,false)
+ })
 })

@@ -18,10 +18,10 @@ import { PICK_IDS } from '../src/v2/content/gacha'
 import { SUMMONS } from '../src/v2/content/summons'
 import { getEndlessScaling, RAIDS } from '../src/v2/content/raids'
 import { WEAPON_BY_ID } from '../src/content/weapons'
-import { updateRaidProgress } from '../src/v2/engine/progression'
+import { classXpNeededForLevel, grantPlayerAndClassXp, updateRaidProgress, xpNeededForRank } from '../src/v2/engine/progression'
 const random=()=>.99
 function initial():V2State {const preset={name:'A',classId:'novice',mainhandUid:'sword',gridUids:Array(9).fill(null),mainSummonIds:Array(2).fill(null),subSummonIds:Array(4).fill(null),allyIds:['aria','borin','celia']};return {
- player:{schemaVersion:2,rank:1,xp:0,classLevels:{},materials:{weapon_scrap:100,awakening_stone:100,gem_core:2},gold:0,stardust:0,medals:{bronze:0,silver:0,gold:0},focusChests:300,doubleRateCharge:0,doubleRatePullsLeft:0,pityPickCount:0,potionPool:{green:10,blue:10},farm:Array.from({length:4},()=>({cropId:'green_herb',progressMs:0})),settings:{opsDisguise:false,autoSalvageTier:'off',holdOugi:false,faEnabled:false},sleeping:false,unlockedStage:6,lastOfflineReport:null,lastSavedAt:0},
+ player:{schemaVersion:2,rank:1,xp:0,classLevels:{},classXp:{},materials:{weapon_scrap:100,awakening_stone:100,gem_core:2},gold:0,stardust:0,medals:{bronze:0,silver:0,gold:0},focusChests:300,doubleRateCharge:0,doubleRatePullsLeft:0,pityPickCount:0,potionPool:{green:10,blue:10},farm:Array.from({length:4},()=>({cropId:'green_herb',progressMs:0})),settings:{opsDisguise:false,autoSalvageTier:'off',holdOugi:false,faEnabled:false},sleeping:false,unlockedStage:6,lastOfflineReport:null,lastSavedAt:0},
  roster:{schemaVersion:2,weapons:[['sword','starter_sword',0,1,null,0,null,null]],presets:Array.from({length:6},()=>JSON.parse(JSON.stringify(preset))),activePresetIndex:0,allies:[['aria',1,0,0],['borin',1,0,0],['celia',1,0,0]],summons:[],legendaryProgress:{}},
  battle:{schemaVersion:2,activeRaidId:null,tribulationLayer:0,tribulationBestLayer:0,raidClears:{},rngSeed:1,turn:0,turnTimerMs:0,respawnMs:0,faEnabled:false,holdOugi:false,guardAllQueued:false,potionsLeft:{green:0,blue:0},boss:null,units:[],summonCds:[],pendingOmen:null,triggeredHpMarks:[],result:null},history:{schemaVersion:2,records:[],codex:{weapons:[],allies:[],summons:[],bosses:[]}}
 }}
@@ -29,7 +29,7 @@ function started(id='tutorial'):V2State {const s=initial();({player:s.player,bat
 describe('v2 engine',()=>{
  test('seed tables and bilingual labels cover intended roster',()=>{assert.equal(CLASSES.length,12);assert.equal(POOL_ALLIES.length,30);assert.equal(LEGENDARY_ALLIES.length,6);assert.equal(ALLIES.length,36);assert.equal(SUMMONS.length,14);assert.equal(RAIDS.length,32);for(const item of [...CLASSES,...ALLIES,...SUMMONS,...RAIDS])assert.ok(!/[\u3400-\u9fff]/.test(item.opsName))})
  test('four independent units, bounded potions and manual tick',()=>{const s=started(),original=JSON.stringify(s);assert.equal(s.battle.units.length,4);assert.deepEqual(s.battle.potionsLeft,{green:2,blue:1});const next=stepBattleTick(s.player,s.roster,s.battle,30000,0,random,0);assert.equal(next.battle.turn,1);assert.equal(JSON.stringify(s),original);s.battle.units[1].hp=100;const out=useBattlePotion(s.player,s.battle,'green',1,0);assert.ok(out.battle.units[1].hp>100);assert.equal(out.battle.units[0].hp,s.battle.units[0].hp);out.battle.boss!.noPotion=1;assert.throws(()=>useBattlePotion(out.player,out.battle,'green',1,0))})
- test('defense and hold charge change the manual turn',()=>{const s=started('lord');s.battle.holdOugi=true;s.battle.units[0].charge=100;const guarded=toggleGuardUnit(s.battle,0);guarded.units[0].taunt=2;const out=executeBattleTurn(s.player,s.roster,guarded,()=>0,0);assert.equal(out.battle.units[0].charge,100);assert.equal(out.battle.units[0].maxHp-out.battle.units[0].hp,120)})
+ test('defense and hold charge change the manual turn',()=>{const s=started('lord');s.battle.holdOugi=true;s.battle.units[0].charge=100;const guarded=toggleGuardUnit(s.battle,0);guarded.units[0].taunt=2;const out=executeBattleTurn(s.player,s.roster,guarded,()=>0,0);assert.equal(out.battle.units[0].charge,100);assert.equal(out.battle.units[0].maxHp-out.battle.units[0].hp,186)})
  test('skill effects cap debuffs and apply delay and lengthening',()=>{const s=started('lord');s.roster.presets[0].classId='shadow';s.battle.units[0].id='shadow';s.battle.boss!.charge=2;let b=castUnitSkill(s.battle,s.roster,0,0,random,0);assert.equal(b.boss!.charge,1);b=castUnitSkill(b,s.roster,0,1,random,0);assert.equal(b.boss!.chargeMax,4);b.boss!.defenseDown=.4;b=castUnitSkill(b,s.roster,0,2,random,0);assert.equal(b.boss!.defenseDown,.5);assert.equal(b.boss!.attackDown,.2)})
  test('fatal damage can leave one hp and evasion blocks a hit',()=>{const s=started('lord');s.battle.units[1].taunt=2;s.battle.units[1].hp=1;s.battle.units[1].endure=1;let out=executeBattleTurn(s.player,s.roster,s.battle,()=>0,0);assert.equal(out.battle.units[1].hp,1);assert.equal(out.battle.units[1].endure,0);out.battle.units[1].evade=1;out=executeBattleTurn(out.player,out.roster,out.battle,()=>0,0);assert.equal(out.battle.units[1].hp,1);assert.equal(out.battle.units[1].evade,0)})
  test('omen can be cancelled by hits before it fires',()=>{const s=started('lord');s.battle.pendingOmen={id:'lord_charge',kind:'charge',cancelRule:{kind:'hits',target:4},damage:9999,hits:1,progress:0};s.battle.boss!.charge=3;const hp=s.battle.units.map(u=>u.hp);const out=executeBattleTurn(s.player,s.roster,s.battle,random,0);assert.equal(out.battle.pendingOmen,null);assert.ok(out.battle.boss!.vulnerable>0);assert.ok(out.battle.units.some((u,i)=>u.hp===hp[i]))})
@@ -207,13 +207,14 @@ describe('v2 engine',()=>{
   assert.ok(withShared.aura.normal>=2.5)
   assert.ok(withShared.grid.cap>=0.12) // sub_archangel 0.1 + shadow Lv20 0.02
 
-  // Battle victory levels up active class up to 20
+  // One battle contributes class experience without granting an entire level
   let bState=started('tutorial')
   bState.player.classLevels={novice:1}
   bState.battle.boss!.hp=1
   const won=executeBattleTurn(bState.player,bState.roster,bState.battle,random,10)
   assert.equal(won.battle.result,'won')
-  assert.equal(won.player.classLevels.novice,2)
+  assert.equal(won.player.classLevels.novice,1)
+  assert.equal(won.player.classXp.novice,15)
  })
 
  test('V2-P4 32 raids strictly align with ART_BRIEF.md section 8 and tier distribution',()=>{
@@ -349,8 +350,61 @@ describe('v2 engine',()=>{
   }
   console.log(`[pacing sim] ${milestones.join(' | ')}`)
   assert.equal(s1Day,1,'Stage 0 -> 1 should be reachable on day 1')
+  assert.ok(s.player.rank>=40 && s.player.rank<=180,`Rank outside target: ${s.player.rank}`)
   assert.ok(s.player.gold>0,'Gold must grow cleanly')
   assert.ok(totalPulls>=200 || s.player.pityPickCount>=200,'200-pull permanent pick should be reachable within 6 months')
  })
 
+})
+
+describe('hardcore balance',()=>{
+ test('AOE strikes every living unit and guard reduces damage by 70 percent',()=>{
+  const s=started('lord')
+  s.battle.pendingOmen={id:'test',kind:'hp',cancelRule:{kind:'damage',target:9999999},damage:600,hits:1,aoe:true,progress:0}
+  s.battle.units[0].taunt=2
+  const open=executeBattleTurn(s.player,s.roster,s.battle,random,0)
+  const guarded=JSON.parse(JSON.stringify(s.battle));guarded.guardAllQueued=true
+  const defended=executeBattleTurn(s.player,s.roster,guarded,random,0)
+  for(let i=0;i<4;i++){assert.equal(s.battle.units[i].hp-open.battle.units[i].hp,600);assert.equal(s.battle.units[i].hp-defended.battle.units[i].hp,180)}
+ })
+ test('AOE respects shield, evade, endure and potion lock duration',()=>{
+  const s=started('ultimate')
+  const source=RAIDS.find(r=>r.id==='ultimate')!.hpTriggers[0].omen
+  s.battle.pendingOmen={id:source.id,kind:'hp',cancelRule:{kind:'damage',target:99999999},damage:1000,hits:1,aoe:true,progress:0}
+  s.battle.units[0].shield=300;s.battle.units[1].evade=1;s.battle.units[2].hp=500;s.battle.units[2].endure=1
+  const out=executeBattleTurn(s.player,s.roster,s.battle,random,0)
+  assert.equal(s.battle.units[0].hp-out.battle.units[0].hp,700)
+  assert.equal(out.battle.units[1].hp,s.battle.units[1].hp);assert.equal(out.battle.units[1].evade,0)
+  assert.equal(out.battle.units[2].hp,1);assert.equal(out.battle.units[2].endure,0)
+  assert.equal(out.battle.boss!.noPotion,2)
+ })
+ test('rank and class XP advance independently and cap at level 20',()=>{
+  const p=initial().player
+  grantPlayerAndClassXp(p,'novice',25)
+  assert.equal(p.rank,1);assert.equal(p.classLevels.novice,1);assert.equal(p.classXp.novice,15)
+  assert.equal(xpNeededForRank(1),400);assert.equal(classXpNeededForLevel(1),120)
+  grantPlayerAndClassXp(p,'novice',200000)
+  assert.equal(p.classLevels.novice,20);assert.equal(p.classXp.novice,0)
+  const before=buildParty({...p,classLevels:{}},initial().roster)
+  const after=buildParty(p,initial().roster)
+  assert.ok(after.units[0].maxHp>before.units[0].maxHp || after.units[0].attack>before.units[0].attack || after.grid.cap>before.grid.cap)
+ })
+ test('starter lord survives two manual turns and announces its AOE',()=>{
+  let s=started('lord')
+  for(let i=0;i<2;i++){s={...s,...executeBattleTurn(s.player,s.roster,s.battle,random,0)}}
+  assert.equal(s.battle.result,null);assert.ok(s.battle.boss!.hp>0)
+  s={...s,...executeBattleTurn(s.player,s.roster,s.battle,random,0)}
+  assert.equal(s.battle.pendingOmen?.aoe,true)
+ })
+ test('observe raid turn pacing',()=>{
+  for(const [id,weapon] of [['tutorial',''],['lord','fire_lord_sword'],['trial_fire','dragon_sword'],['lord2_fire','lord2_sword'],['ancient_fire','ancient_fire_sword'],['ultimate','ultimate_sword'],['genesis','mastery_sword']]){
+   let s=initial()
+   if(weapon){s.roster.weapons=Array.from({length:10},(_,i)=>[`grid${i}`,weapon,0,1,null,0,null,null]);s.roster.presets[0].mainhandUid='grid0';s.roster.presets[0].gridUids=Array.from({length:9},(_,i)=>`grid${i+1}`);s.roster.summons=[['lord_fire',0]];s.roster.presets[0].mainSummonIds=['lord_fire',null]}
+   ;({player:s.player,battle:s.battle}=startRaidBattle(s.player,s.roster,s.battle,id,random));s.battle.faEnabled=true
+   while(!s.battle.result && s.battle.turn<60){const out=stepBattleTick(s.player,s.roster,s.battle,2000,0,random,0);s={...s,...out}}
+   console.log(`[raid sample] ${id} turns=${s.battle.turn} result=${s.battle.result}`)
+   if(id==='tutorial'){assert.equal(s.battle.result,'won');assert.ok(s.battle.turn>=3 && s.battle.turn<=7);assert.equal(s.player.rank,1);assert.equal(s.player.classLevels.novice,1)}
+   if(id==='lord'){assert.equal(s.battle.result,'won');assert.ok(s.battle.turn<=10)}
+  }
+ })
 })
