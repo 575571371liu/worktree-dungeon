@@ -19,7 +19,9 @@ export type V2BossRuntime = { hp: number; maxHp: number; attack: number; element
 export type V2OmenRuntime = { id: string; kind: 'charge' | 'hp'; cancelRule: V2CancelRule; damage: number; hits: number; aoe?: boolean; progress: number }
 export type V2CancelRule = { kind: 'hits' | 'burstChain' | 'damage' | 'dispel'; target: number }
 export type V2BattleLogEntry = { at: number; zh: string; ops: string; tone?: 'info' | 'good' | 'warn' | 'bad' }
-export type V2BattleState = { schemaVersion: 2; activeRaidId: string | null; tribulationLayer: number; tribulationBestLayer: number; raidClears: Record<string, number>; rngSeed: number; turn: number; turnTimerMs: number; respawnMs: number; faEnabled: boolean; holdOugi: boolean; guardAllQueued: boolean; potionsLeft: { green: number; blue: number }; boss: V2BossRuntime | null; units: V2UnitRuntime[]; summonCds: number[]; pendingOmen: V2OmenRuntime | null; triggeredHpMarks: number[]; result: 'won' | 'lost' | null; logs?: V2BattleLogEntry[] }
+export type V2FaCursor = { phase: 'skills' | 'summons' | 'attack'; unitIndex: number; skillIndex: number }
+export type V2BattleActionCue = { at: number; kind: 'skill' | 'summon' | 'attack'; unitIndex?: number; skillIndex?: number; zh: string; ops: string }
+export type V2BattleState = { schemaVersion: 2; activeRaidId: string | null; tribulationLayer: number; tribulationBestLayer: number; raidClears: Record<string, number>; rngSeed: number; turn: number; turnTimerMs: number; respawnMs: number; faEnabled: boolean; holdOugi: boolean; guardAllQueued: boolean; potionsLeft: { green: number; blue: number }; boss: V2BossRuntime | null; units: V2UnitRuntime[]; summonCds: number[]; pendingOmen: V2OmenRuntime | null; triggeredHpMarks: number[]; result: 'won' | 'lost' | null; logs?: V2BattleLogEntry[]; faCursor?: V2FaCursor; lastAction?: V2BattleActionCue | null }
 export type V2HistoryState = { schemaVersion: 2; records: { worktree: string; minutes: number; at: number }[]; codex: { weapons: string[]; allies: string[]; summons: string[]; bosses: string[] } }
 export type V2Action =
   | { type: 'raid.start'; raidId: string } | { type: 'raid.stop' }

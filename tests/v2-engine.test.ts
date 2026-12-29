@@ -434,4 +434,25 @@ describe('hardcore balance',()=>{
   const resSage=dispatchV2Action(resEquip.state,{type:'preset.set',index:0,preset:preSage},14)
   assert.equal(resSage.state.roster.presets[0].mainhandUid,'fire_st')
  })
+ test('full auto steps skills sequentially one by one along action timeline before attack',()=>{
+  let s=started('lord')
+  s.battle.faEnabled=true
+  // Step 1 (500ms): only unit #1 skill #1 (novice 重击) fires
+  let out=stepBattleTick(s.player,s.roster,s.battle,500,0,random,1)
+  assert.equal(out.battle.turn,1)
+  assert.equal(out.battle.lastAction?.kind,'skill')
+  assert.equal(out.battle.lastAction?.unitIndex,0)
+  assert.equal(out.battle.lastAction?.skillIndex,0)
+  assert.ok(out.battle.lastAction?.zh.includes('#1'))
+  assert.equal(/[\u4e00-\u9fff]/.test(out.battle.lastAction?.ops||''),false)
+  assert.ok(out.battle.units[0].skillCds[0]>0)
+  assert.equal(out.battle.units[0].skillCds[1],0)
+  assert.equal(out.battle.units[1].skillCds[0],0)
+  // Step 2 (500ms): unit #1 skill #2 (鼓舞) fires next
+  out=stepBattleTick(out.player,out.roster,out.battle,500,0,random,2)
+  assert.equal(out.battle.lastAction?.unitIndex,0)
+  assert.equal(out.battle.lastAction?.skillIndex,1)
+  assert.ok(out.battle.units[0].skillCds[1]>0)
+  assert.equal(out.battle.units[1].skillCds[0],0)
+ })
 })

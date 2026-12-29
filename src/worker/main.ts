@@ -28,7 +28,7 @@ import {
 } from './persistence'
 import { WorkspaceKeyResolver } from './workspace-resolver'
 
-const TICK_INTERVAL_MS = 1000
+const TICK_INTERVAL_MS = 500
 const OFFLINE_MIN_MS = 5000
 const TOOL_HOOK_COOLDOWN_MS = 5000
 const FOCUS_MINUTE_MS = 60_000
