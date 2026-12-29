@@ -8,7 +8,10 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <div class="empty-state">loading telemetry…</div>
+    <header id="slot-topbar" class="topbar"></header>
+    <nav id="slot-tabs" class="tabs" role="tablist"></nav>
+    <main id="slot-body" class="panel-body"></main>
+    <div id="slot-toast" class="toast-slot" aria-live="polite"></div>
   </div>
   <script type="module" src="./app.js"></script>
 </body>

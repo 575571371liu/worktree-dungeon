@@ -1,400 +1,223 @@
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
+import { ELEMENT_META, ELEMENTS, TERMS, WEAPON_KIND_META, WEAPON_KINDS } from '../content/elements'
+import { WEAPON_BY_ID, WEAPONS } from '../content/weapons'
+import { getProgression, type Stage } from '../engine/progression'
+import { createSeededRng, DEFAULT_RNG_SEED } from '../engine/rng'
+import { ALLIES } from '../v2/content/allies'
+import { CLASSES } from '../v2/content/classes'
+import { CROPS } from '../v2/content/farm'
+import { GACHA_RATES, MEDAL_SHOP, PICK_IDS } from '../v2/content/gacha'
+import { RAID_BY_ID, RAIDS } from '../v2/content/raids'
+import { SUMMONS } from '../v2/content/summons'
+import { V2Error } from '../v2/engine/errors'
+import { createV2State } from '../v2/engine/initial'
+import { resolveOffline } from '../v2/engine/offline'
+import { buildParty } from '../v2/engine/party'
+import { dispatchV2Action, stepV2Tick, syncCodex } from '../v2/engine/reducer'
+import { addFocusMinutes, archiveFocus, awardAgentChest, workAura } from '../v2/engine/work-aura'
+import type { V2Action, V2State } from '../v2/protocol'
 import {
-  BOSS_MECHANIC_HINTS,
-  AREA_BY_ID,
-  COMBAT_AREAS,
-  COMBAT_CLASS_META,
-  ELEMENT_META,
-  M3_AREAS,
-  MONSTERS,
-  TRIBULATION_AFFIXES,
-  TRIBULATION_AFFIX_ORDER,
-  TRIBULATION_TOTAL_WAVES
-} from '../content/combat'
-import { CODEX_SETS } from '../content/codex'
-import { CROPS, FARM_GOLEM_COST, FARM_PLOT_COUNT } from '../content/crops'
-import {
-  GUARDIANS,
-  GUARDIAN_IDS,
-  GUARDIAN_UPGRADE_CROPS,
-  MAX_GUARDIAN_TIER
-} from '../content/guardians'
-import {
-  AUX_VARIANT_ORDER,
-  AUX_VARIANTS,
-  getDefaultGridKind,
-  getGearZone,
-  GRID_KIND_LABELS,
-  GRID_SKILLS,
-  GRID_ZONES
-} from '../content/grid'
-import {
-  CHEST_TIER_META,
-  GOLD_CHEST_BASE_CHANCE,
-  GOLD_PITY_THRESHOLD,
-  ITEMS,
-  PURPLE_CHEST_BASE_CHANCE,
-  QUALITY_TIERS,
-  getGearMetalTier
-} from '../content/items'
-import {
-  MAX_NURTURE_STAGE,
-  NURTURE_ELEMENT_UNLOCK_STAGE,
-  NURTURE_ELEMENTS,
-  NURTURE_STAGES
-} from '../content/nurture'
-import { ALL_RECIPES, getMasteryPoolCap, RECIPES_BY_SKILL } from '../content/skills'
-import { TECHNIQUES, TECHNIQUE_SLOT_RULES } from '../content/techniques'
-import {
-  ARMORY_CAPACITY,
-  createInitialArmoryState,
-  getQualityUpgradeCost,
-  getTemperMaterialCost
-} from '../engine/armory'
-import {
-  ASCENSION_LEVEL_REQ,
-  ASCENSION_PATH_LIST,
-  ASCENSION_PATHS,
-  IMMORTAL_BONE_CAP,
-  immortalBoneXpBonus
-} from '../engine/ascension'
-import {
-  BURST_HIT_GAIN,
-  BURST_MAX,
-  CHAIN_WAIT_MS,
-  CHAIN_WINDOW_MS,
-  DISCIPLE_ATTACK_INTERVAL_MS
-} from '../engine/burst'
-import { computeFarmAdjacency } from '../engine/farm'
-import { MAX_SKILL_LEVEL, MAX_STAR, SKILL_LEVEL_BY_QUALITY } from '../engine/grid'
-import {
-  KIN_MAX_DISCIPLES,
-  KIN_PATH_META,
-  KIN_RECRUIT_COST,
-  KIN_ROLE_LIST,
-  KIN_ROLE_META,
-  MAX_KIN_MEMBERS,
-  MAX_KIN_RECRUITS,
-  STATION_CAPS_BY_REALM
-} from '../engine/kin'
-import { computeStats } from '../engine/modifiers'
-import { applyOfflineProgress } from '../engine/offline'
-import {
-  applyGameAction,
-  createInitialCombatState,
-  createInitialHistoryState,
-  createInitialPlayerState,
-  SCHEMA_VERSION,
-  stepGameTick
-} from '../engine/reducer'
-import { createSeededRng } from '../engine/rng'
-import {
-  accrueSpiritPower,
-  applyToolHookAura,
-  awardDaoHeart,
-  archiveWorktreeRecord,
-  awardFocusChest,
-  computeAuraSpeedBonus,
-  MIN_DONE_DURATION_MS
-} from '../engine/work-aura'
-import { levelFromXp } from '../engine/xp'
-import type {
-  ActiveWorktreeSummary,
-  ArmoryState,
-  CombatLogEntry,
-  CombatState,
-  ExportPayload,
-  GameAction,
-  HistoryState,
-  PlayerState,
-  StateSnapshot,
-  TelemetrySnapshot,
-  TelemetryWorktreeEntry
-} from '../protocol'
-import {
-  loadAllShards,
-  normalizeImportedSave,
+  loadV2Shards,
   parseSaveImportInput,
-  PersistenceManager,
-  validateSavePayload
+  SCHEMA_VERSION_V2,
+  V2PersistenceManager,
+  validateV2Save
 } from './persistence'
 import { WorkspaceKeyResolver } from './workspace-resolver'
 
-const PANEL_TICK_MS = 1000
-const BACKGROUND_TICK_MS = 5000
-const BROADCAST_MIN_INTERVAL_MS = 250 // <= 4/s
-const MAX_COMBAT_LOG = 20
-const MAX_STATUS_TEXT = 64
-const MAX_STATUS_TOOLTIP = 256
-const MAX_SNAPSHOT_BYTES = 32 * 1024
-const JSON_ENCODER = new TextEncoder()
+const TICK_INTERVAL_MS = 1000
+const OFFLINE_MIN_MS = 5000
+const TOOL_HOOK_COOLDOWN_MS = 5000
+const FOCUS_MINUTE_MS = 60_000
 
-let activeRuntime: WorkerRuntime | null = null
+const STAGE_INFO = [
+  { stage: 0, zh: '基础战斗、4人初始队、祈愿与仓库', ops: 'Base loop, 4-unit squad, queue and vault' },
+  { stage: 1, zh: '完整武器盘、自动分解、6套预设与初阶领主', ops: 'Full grid, auto-salvage, 6 presets and tier 1 lords' },
+  { stage: 2, zh: '工坊强化、主召唤与补给园', ops: 'Build forge, main summons and supply garden' },
+  { stage: 3, zh: '进阶职业、状态详情与连锁控制', ops: 'Advanced classes, status details and burst control' },
+  { stage: 4, zh: '古龙武器、副召唤、伤害上限', ops: 'Ancient assets, sub summons and damage cap' },
+  { stage: 5, zh: '武器觉醒、词条镶嵌与传说队友', ops: 'Tuning, slot modules and legend nodes' },
+  { stage: 6, zh: '创世试炼与无尽地牢', ops: 'Genesis trial and endless bench' }
+] as const
 
-function truncate(str: string, max: number): string {
-  if (str.length <= max) return str
-  return `${str.slice(0, max - 1)}…`
-}
+let activeRuntime: V2WorkerRuntime | null = null
 
-function jsonBytes(value: unknown): number {
-  return JSON_ENCODER.encode(JSON.stringify(value)).length
-}
-
-class WorkerRuntime {
-  private readonly orca: OrcaWorkerApi
+export class V2WorkerRuntime {
+  state: V2State
+  private readonly persistence: V2PersistenceManager
   private readonly resolver = new WorkspaceKeyResolver()
-  private readonly persistence: PersistenceManager
-  private player: PlayerState = createInitialPlayerState(Date.now())
-  private combat: CombatState = createInitialCombatState()
-  private history: HistoryState = createInitialHistoryState()
-  private armory: ArmoryState = createInitialArmoryState()
-  private combatLog: CombatLogEntry[] = []
-  private logSeq = 1
-  private rainTimerMs = { value: 0 }
-  private lastTickAt = Date.now()
-  private lastBroadcastAt = 0
   private tickTimer: ReturnType<typeof setInterval> | null = null
-  private currentTickMs = BACKGROUND_TICK_MS
-  private panelOpenCount = 0
-  private lastPanelPingAt = 0
+  private lastTickAt = Date.now()
+  private focusAccumMs = 0
+  private lastToolAt = 0
   private disposed = false
 
-  constructor(orca: OrcaWorkerApi) {
-    this.orca = orca
-    this.persistence = new PersistenceManager(orca.storage)
+  constructor(private readonly orca: OrcaWorkerApi) {
+    this.persistence = new V2PersistenceManager(orca.storage)
+    this.state = createV2State(Date.now(), DEFAULT_RNG_SEED)
   }
 
-  private getStateRef = () => ({
-    player: this.player,
-    combat: this.combat,
-    history: this.history,
-    armory: this.armory
-  })
-
-  private appendLogs(entries: Omit<CombatLogEntry, 'id'>[]): void {
-    if (entries.length === 0) return
-    for (const e of entries) {
-      this.combatLog.unshift({ ...e, id: this.logSeq++ })
-    }
-    if (this.combatLog.length > MAX_COMBAT_LOG) {
-      this.combatLog.length = MAX_COMBAT_LOG
-    }
+  private getActiveWorktrees() {
+    return this.resolver.allWorktrees()
   }
 
-  private getAuraSpeedBonus(): number {
-    if (this.player.sleeping) return 0
-    return computeAuraSpeedBonus(this.resolver.countWorkingWorktrees())
+  private getActiveWorktreeCount(): number {
+    return this.resolver.allWorktrees().length
   }
 
-  private getRng(): () => number {
-    return createSeededRng(this.combat)
+  private getAuraBonus(): number {
+    return workAura(this.getActiveWorktreeCount())
   }
 
-  private getActiveWorktreeSummaries(): ActiveWorktreeSummary[] {
-    return this.resolver.allWorktrees().map((ws) => {
-      let workingPanes = 0
-      for (const pane of ws.panes.values()) {
-        if (pane.state === 'working') workingPanes += 1
-      }
-      return {
-        id: ws.workspaceListId,
-        name: ws.name,
-        branch: ws.branch,
-        working: workingPanes > 0,
-        workingPanes
-      }
-    })
-  }
-
-  private buildTelemetry(): TelemetrySnapshot {
-    const activeEntries: TelemetryWorktreeEntry[] = this.resolver.allWorktrees().map((ws) => {
-      let working = false
-      for (const pane of ws.panes.values()) {
-        if (pane.state === 'working') {
-          working = true
-          break
-        }
-      }
-      return {
-        name: ws.name,
-        branch: ws.branch,
-        focusMinutes: Math.round(ws.focusMs / 60_000),
-        chestsEarned: ws.chestsEarned,
-        active: working
-      }
-    })
-    const activeFocusMinutes = activeEntries.reduce((sum, entry) => sum + entry.focusMinutes, 0)
-    const archivedEntries: TelemetryWorktreeEntry[] = this.history.records.map((rec) => ({
-      name: rec.name,
-      branch: rec.branch,
-      focusMinutes: rec.focusMinutes,
-      chestsEarned: rec.chestsEarned,
-      active: false
-    }))
-    const archivedFocusMinutes = archivedEntries.reduce((sum, entry) => sum + entry.focusMinutes, 0)
-    const topWorktrees = [...activeEntries, ...archivedEntries]
-      .sort((a, b) => b.focusMinutes - a.focusMinutes || b.chestsEarned - a.chestsEarned)
-      .slice(0, 8)
-    return {
-      totalFocusMinutes: activeFocusMinutes + archivedFocusMinutes,
-      activeFocusMinutes,
-      archivedFocusMinutes,
-      totalWorkChests: this.player.totalWorkChests ?? 0,
-      dungeonClears: this.player.dungeonClears ?? 0,
-      tribulationBestLayer: this.player.tribulationBestLayer ?? 0,
-      ascensionCount: this.player.ascensionCount ?? 0,
-      ascensionPath: this.player.ascensionPath ?? null,
-      immortalBoneBonus: immortalBoneXpBonus(this.player.ascensionCount ?? 0),
-      daoHeart: this.player.daoHeart ?? 0,
-      spiritPower: this.player.spiritPower ?? 0,
-      topWorktrees
-    }
-  }
-
-  buildSnapshot(now: number = Date.now()): StateSnapshot {
-    const auraBonus = this.getAuraSpeedBonus()
-    const stats = computeStats(this.player, this.combat.style, auraBonus, this.armory)
-    const activeWorktrees = this.getActiveWorktreeSummaries()
-    const telemetry = this.buildTelemetry()
-    const snapshot: StateSnapshot = {
-      player: this.player,
-      combat: this.combat,
-      history: this.history,
-      armory: this.armory,
-      armoryItemTotal: this.armory.items.length,
-      armoryKinTotal: this.armory.kin.length,
-      aura: {
-        activeWorktrees: activeWorktrees.filter((w) => w.working).length,
-        speedBonus: auraBonus,
-        rainTimerMs: this.rainTimerMs.value,
-        focusBar: this.player.focusBar
-      },
-      stats,
-      farmAdjacency: computeFarmAdjacency(this.player.farm),
-      activeWorktrees,
-      combatLog: this.combatLog.slice(0, MAX_COMBAT_LOG),
-      telemetry,
-      serverTime: now
-    }
-
-    // Keep broadcast packet strictly under 32 KiB
-    if (jsonBytes(snapshot) >= MAX_SNAPSHOT_BYTES) {
-      snapshot.combatLog = snapshot.combatLog.slice(0, 8)
-      snapshot.history = {
-        ...snapshot.history,
-        records: snapshot.history.records.slice(0, 20)
-      }
-    }
-    if (jsonBytes(snapshot) >= MAX_SNAPSHOT_BYTES) {
-      for (const kinLimit of [30, 15, 8, 0]) {
-        snapshot.armory = {
-          ...this.armory,
-          kin: this.armory.kin.slice(0, kinLimit)
-        }
-        if (jsonBytes(snapshot) < MAX_SNAPSHOT_BYTES) break
-      }
-    }
-    if (jsonBytes(snapshot) >= MAX_SNAPSHOT_BYTES) {
-      const activePreset = this.armory.presets[this.armory.activePresetIndex]
-      const activeUids = new Set<string>()
-      if (activePreset) {
-        if (activePreset.coreWeaponUid) activeUids.add(activePreset.coreWeaponUid)
-        for (const uid of activePreset.gridUids) {
-          if (uid) activeUids.add(uid)
-        }
-      }
-      const kinSnapshot = snapshot.armory.kin
-      for (const limit of [120, 80, 50, 30, 15, 0]) {
-        const active = this.armory.items.filter((it) => activeUids.has(it.uid))
-        const rest = this.armory.items.filter((it) => !activeUids.has(it.uid))
-        const keepCount = Math.max(limit, active.length)
-        snapshot.armory = {
-          ...this.armory,
-          kin: kinSnapshot,
-          items: [...active, ...rest].slice(0, keepCount)
-        }
-        if (jsonBytes(snapshot) < MAX_SNAPSHOT_BYTES) break
-      }
-    }
-    if (jsonBytes(snapshot) >= MAX_SNAPSHOT_BYTES) {
-      snapshot.combatLog = []
-      snapshot.history = { ...snapshot.history, records: snapshot.history.records.slice(0, 5) }
-      if (snapshot.telemetry) {
-        snapshot.telemetry = {
-          ...snapshot.telemetry,
-          topWorktrees: snapshot.telemetry.topWorktrees.slice(0, 5)
-        }
-      }
-    }
-    if (jsonBytes(snapshot) >= MAX_SNAPSHOT_BYTES) {
-      snapshot.player = {
-        ...this.player,
-        inventory: Object.fromEntries(Object.entries(this.player.inventory).slice(0, 60))
-      }
-    }
-    return snapshot
-  }
-
-  private broadcastState(force: boolean = false): void {
-    const now = Date.now()
-    if (!force && now - this.lastBroadcastAt < BROADCAST_MIN_INTERVAL_MS) return
-    this.lastBroadcastAt = now
+  private computeGridSummary() {
     try {
-      this.orca.panels.post('state.sync', this.buildSnapshot(now) as unknown as JsonValue)
+      const { grid, aura } = buildParty(this.state.player, this.state.roster)
+      return {
+        attack: Math.round(grid.attack),
+        normal: Number(grid.normal.toFixed(3)),
+        lord: Number(grid.lord.toFixed(3)),
+        relic: Number(grid.relic.toFixed(3)),
+        highHp: Number(grid.highHp.toFixed(3)),
+        lowHp: Number(grid.lowHp.toFixed(3)),
+        lowHpDefense: Number(grid.lowHpDefense.toFixed(3)),
+        elemental: Number(grid.elemental.toFixed(3)),
+        perTurn: Number(grid.perTurn.toFixed(3)),
+        crit: Number(grid.crit.toFixed(3)),
+        hp: Number(grid.hp.toFixed(3)),
+        cap: Number(grid.cap.toFixed(3)),
+        trueDamage: Math.round(grid.trueDamage),
+        double: Number(grid.double.toFixed(3)),
+        triple: Number(grid.triple.toFixed(3)),
+        echo: Number(grid.echo.toFixed(3)),
+        aura
+      }
     } catch {
-      // Ignore if no panels are open
+      return {
+        attack: 0, normal: 0, lord: 0, relic: 0, highHp: 0, lowHp: 0,
+        lowHpDefense: 0, elemental: 0, perTurn: 0, crit: 0, hp: 0, cap: 0,
+        trueDamage: 0, double: 0, triple: 0, echo: 0,
+        aura: { normal: 0, lord: 0, elemental: 0 }
+      }
     }
   }
 
-  private async updateStatusBar(): Promise<void> {
-    if (!this.orca.host.has('statusBar.update')) return
+  buildStatePayload(now: number = Date.now()) {
+    const worktrees = this.getActiveWorktrees().map((w) => ({
+      id: w.workspaceListId,
+      name: w.name,
+      branch: w.branch,
+      focusMin: Math.floor(w.focusMs / FOCUS_MINUTE_MS)
+    }))
+    const auraBonus = workAura(worktrees.length)
+    const clears = this.state.battle.raidClears
+    const progression = getProgression({
+      level: this.state.player.rank,
+      tutorialCleared: !!clears.tutorial,
+      t1Clears: clears.lord ? 1 : 0,
+      dragonCleared: !!clears.dragon,
+      t3Clears: clears.lord_advanced ? 1 : 0,
+      ancientClears: clears.ancient ? 1 : 0,
+      t5Clears: clears.ultimate ? 1 : 0,
+      unlockedStage: this.state.player.unlockedStage as Stage
+    })
 
-    if (this.player.sleeping) {
-      await this.orca.host.call('statusBar.update', { id: 'summary', visible: false }).catch(() => {})
-      return
-    }
-
-    const ops = this.player.settings.opsDisguise
-    const auraBonus = this.getAuraSpeedBonus()
-    const auraPct = Math.round(auraBonus * 100)
-    const chestCount = this.combat.pendingChests.length
-
-    let actionText = ops ? 'idle' : '待命'
-    if (this.player.action.kind === 'skill') {
-      const recipe = ALL_RECIPES[this.player.action.recipeId]
-      const lvl = levelFromXp(this.player.skills[this.player.action.skill].xp)
-      if (recipe) {
-        actionText = ops ? `${recipe.opsName} t${lvl}` : `${recipe.name} Lv${lvl}`
+    // Compact payload keeps state.sync/state.get strictly < 32 KiB even at 300 weapons.
+    return {
+      schemaVersion: SCHEMA_VERSION_V2,
+      now,
+      aura: auraBonus,
+      activeWorktreeCount: worktrees.length,
+      activeWorktrees: worktrees,
+      gridSummary: this.computeGridSummary(),
+      nextStageHint: progression.next,
+      player: this.state.player,
+      roster: this.state.roster,
+      battle: this.state.battle,
+      history: {
+        schemaVersion: 2,
+        records: this.state.history.records.slice(-15),
+        codex: this.state.history.codex
       }
-    } else if (this.player.action.kind === 'combat') {
-      const area = AREA_BY_ID[this.player.action.areaId]
-      if (area) {
-        actionText = ops ? area.opsName : area.name
-      }
     }
+  }
 
-    const prefix = ops ? 'WT' : 'WD'
-    const parts = [prefix, actionText]
-    if (auraPct > 0) parts.push(`+${auraPct}%`)
-    if (chestCount > 0) parts.push(ops ? `${chestCount}q` : `${chestCount}箱`)
+  buildCatalogPayload() {
+    return {
+      elements: ELEMENTS.map((id) => ({
+        id,
+        name: ELEMENT_META[id].zh,
+        opsName: ELEMENT_META[id].en
+      })),
+      weaponKinds: WEAPON_KINDS.map((id) => ({
+        id,
+        name: WEAPON_KIND_META[id].zh,
+        opsName: WEAPON_KIND_META[id].en
+      })),
+      terms: TERMS,
+      weapons: WEAPONS.map((w) => ({
+        id: w.id,
+        name: w.name,
+        opsName: `${ELEMENT_META[w.element].en} ${w.series.replace(/_/g, ' ')} ${WEAPON_KIND_META[w.kind].en}`,
+        element: w.element,
+        kind: w.kind,
+        series: w.series,
+        attack: w.attack,
+        stats: w.stats
+      })),
+      classes: CLASSES,
+      allies: ALLIES,
+      summons: SUMMONS,
+      raids: RAIDS,
+      gachaRates: GACHA_RATES,
+      pickIds: PICK_IDS,
+      medalShop: MEDAL_SHOP,
+      crops: CROPS,
+      stages: STAGE_INFO
+    }
+  }
 
-    const text = truncate(parts.join(' · '), MAX_STATUS_TEXT)
-    const tooltip = truncate(
-      ops
-        ? `Worktree Telemetry | ${actionText} | aura +${auraPct}% | queue ${chestCount}`
-        : `Worktree Dungeon | ${actionText} | 专注 +${auraPct}% | 宝箱 ${chestCount}`,
-      MAX_STATUS_TOOLTIP
-    )
+  formatStatusBarText(): string {
+    if (this.state.player.sleeping) return ''
+    const auraPct = Math.round(this.getAuraBonus() * 100)
+    const chests = this.state.player.focusChests
+    const raid = this.state.battle.activeRaidId ? RAID_BY_ID[this.state.battle.activeRaidId] : null
+    if (this.state.player.settings.opsDisguise) {
+      const label = raid ? `bench:${raid.opsName.toLowerCase()} t${this.state.battle.turn}` : 'idle'
+      return `${label} · +${auraPct}% · ${chests}q`
+    }
+    const label = raid ? `${raid.name} T${this.state.battle.turn}` : '待命'
+    return `${label} · 专注+${auraPct}% · ${chests}匣`
+  }
 
-    await this.orca.host
-      .call('statusBar.update', {
-        id: 'summary',
-        visible: true,
-        text,
-        tooltip,
-        tone: auraPct > 0 ? 'accent' : 'neutral'
-      })
-      .catch(() => {})
+  async updateStatusBar(): Promise<void> {
+    const text = this.formatStatusBarText()
+    const visible = !this.state.player.sleeping
+    const tooltip = this.state.player.settings.opsDisguise
+      ? 'Worktree Bench'
+      : 'Worktree Dungeon'
+    try {
+      const host = this.orca.host as unknown as {
+        has?: (method: string) => boolean
+        call?: (method: string, params: Record<string, unknown>) => Promise<unknown>
+        ui?: { statusBar?: { update?: (id: string, data: { text: string; tooltip: string }) => Promise<unknown> } }
+      }
+      if (typeof host.call === 'function' && (!host.has || host.has('statusBar.update'))) {
+        await host.call('statusBar.update', { id: 'summary', visible, text, tooltip })
+      }
+      if (host.ui?.statusBar?.update) {
+        await host.ui.statusBar.update('summary', { text, tooltip })
+      }
+    } catch {
+      // Ignore status bar errors in headless/test hosts.
+    }
+  }
+
+  private broadcastState(): void {
+    try {
+      this.orca.panels.post('state.sync', this.buildStatePayload() as unknown as JsonValue)
+    } catch {
+      // Ignore post errors if no panels are open.
+    }
   }
 
   private restartTimer(): void {
@@ -402,674 +225,306 @@ class WorkerRuntime {
       clearInterval(this.tickTimer)
       this.tickTimer = null
     }
-    if (this.disposed || this.player.sleeping) return
-
-    const panelFresh = this.panelOpenCount > 0 && Date.now() - this.lastPanelPingAt < 30_000
-    const nextMs = panelFresh ? PANEL_TICK_MS : BACKGROUND_TICK_MS
-    this.currentTickMs = nextMs
+    if (this.disposed || this.state.player.sleeping) return
     this.tickTimer = setInterval(() => {
       void this.onTick()
-    }, nextMs)
+    }, TICK_INTERVAL_MS)
   }
 
-  private async onTick(): Promise<void> {
-    if (this.disposed || this.player.sleeping) return
-    const now = Date.now()
-    const dtMs = Math.max(0, Math.min(60_000, now - this.lastTickAt))
+  async onTick(now: number = Date.now()): Promise<void> {
+    if (this.disposed || this.state.player.sleeping) return
+    const dtMs = Math.max(0, Math.min(now - this.lastTickAt, 10_000))
     this.lastTickAt = now
+    if (dtMs <= 0) return
 
-    // Accumulate focus time for active working worktrees
-    const focusMsDelta = dtMs
-    let anyWorking = false
-    for (const ws of this.resolver.allWorktrees()) {
-      let isWorking = false
-      for (const pane of ws.panes.values()) {
-        if (pane.state === 'working') {
-          isWorking = true
-          break
+    const activeCount = this.getActiveWorktreeCount()
+    if (activeCount > 0) {
+      this.focusAccumMs += dtMs
+      for (const wt of this.getActiveWorktrees()) wt.focusMs += dtMs
+      if (this.focusAccumMs >= FOCUS_MINUTE_MS) {
+        const mins = Math.floor(this.focusAccumMs / FOCUS_MINUTE_MS)
+        this.focusAccumMs -= mins * FOCUS_MINUTE_MS
+        this.state.player = addFocusMinutes(this.state.player, mins)
+        this.persistence.markDirty()
+      }
+    }
+
+    const aura = workAura(activeCount)
+    this.state = stepV2Tick(this.state, dtMs, aura, now)
+    this.persistence.markDirty()
+    await this.persistence.flushIfDue(this.state, now)
+    await this.updateStatusBar()
+    this.broadcastState()
+  }
+
+  private async reconcileWorkspaces(now: number): Promise<void> {
+    try {
+      const res = await this.orca.host.workspaces.list()
+      const list = Array.isArray(res?.workspaces) ? res.workspaces : []
+      const truncated = Boolean(res?.truncated)
+      const archived = this.resolver.reconcileList(list, truncated, now)
+      for (const ws of archived) {
+        const mins = Math.floor(ws.focusMs / FOCUS_MINUTE_MS)
+        if (mins > 0) {
+          ;({ player: this.state.player, history: this.state.history } = archiveFocus(
+            this.state.player,
+            this.state.history,
+            ws.name || ws.workspaceListId,
+            mins,
+            now
+          ))
+          this.persistence.markDirty()
         }
       }
-      if (isWorking) {
-        anyWorking = true
-        ws.focusMs += focusMsDelta
-        ws.lastWorkingAt = now
-      }
+    } catch {
+      // Host workspace API may be unavailable in minimal test harnesses.
     }
-    let spiritPowerAccrued = false
-    if (anyWorking && !this.player.sleeping) {
-      spiritPowerAccrued = accrueSpiritPower(this.player, dtMs) > 0
-    }
-
-    const auraBonus = this.getAuraSpeedBonus()
-    const rng = createSeededRng(this.combat)
-    const step = stepGameTick(
-      this.player,
-      this.combat,
-      dtMs,
-      auraBonus,
-      this.rainTimerMs,
-      now,
-      rng,
-      this.armory
-    )
-    this.appendLogs(step.logs)
-
-    if (step.immediateSave) {
-      await this.persistence.flushNow(this.getStateRef, now)
-    } else if (step.dirty || spiritPowerAccrued) {
-      this.persistence.markDirty(this.getStateRef)
-    }
-
-    // Downgrade polling frequency if panel stopped pinging
-    if (this.currentTickMs === PANEL_TICK_MS && Date.now() - this.lastPanelPingAt >= 30_000) {
-      this.panelOpenCount = 0
-      this.restartTimer()
-    }
-
-    this.broadcastState(false)
-    await this.updateStatusBar()
   }
 
   async init(): Promise<void> {
     const now = Date.now()
-    const loaded = await loadAllShards(this.orca.storage, now)
-    this.player = loaded.player
-    this.combat = loaded.combat
-    this.history = loaded.history
-    this.armory = loaded.armory
-
-    if (loaded.recoveredKeys.length > 0) {
-      this.orca.log(`Recovered corrupted shards: ${loaded.recoveredKeys.join(', ')}`)
+    const loaded = await loadV2Shards(this.orca.storage, now, DEFAULT_RNG_SEED)
+    this.state = loaded.state
+    if (loaded.recovered.length > 0) {
+      this.orca.log(`Recovered corrupt v2 shards: ${loaded.recovered.join(', ')}`)
+      this.persistence.markDirty()
     }
 
-    // Sleep check takes priority: hide status bar immediately and skip offline settlement
-    if (this.player.sleeping) {
-      await this.updateStatusBar()
-    } else {
-      const report = applyOfflineProgress(
-        this.player,
-        now,
-        this.combat,
-        this.armory,
-        this.getRng()
-      )
-      if (report || loaded.armoryMigrated || loaded.playerMigrated) {
-        await this.persistence.flushNow(this.getStateRef, now)
-      }
-    }
-    if ((loaded.armoryMigrated || loaded.playerMigrated) && this.player.sleeping) {
-      await this.persistence.flushNow(this.getStateRef, now)
+    await this.reconcileWorkspaces(now)
+
+    const elapsedMs = now - this.state.player.lastSavedAt
+    if (!this.state.player.sleeping && elapsedMs >= OFFLINE_MIN_MS) {
+      const seed = { rngSeed: this.state.battle.rngSeed }
+      const rng = createSeededRng(seed)
+      this.state = resolveOffline(this.state, elapsedMs, this.getAuraBonus(), rng, now)
+      this.state.battle.rngSeed = seed.rngSeed
+      syncCodex(this.state)
+      this.persistence.markDirty()
     }
 
-    // Reconcile active worktrees (respecting truncated: true)
-    if (this.orca.host.has('workspace.list')) {
-      try {
-        const list = await this.orca.host.call('workspace.list', { includeStatus: true })
-        const archived = this.resolver.reconcileList(list.workspaces, list.truncated, now)
-        for (const ws of archived) {
-          if (ws.focusMs > 0 || ws.chestsEarned > 0) {
-            archiveWorktreeRecord(
-              this.player,
-              this.history,
-              {
-                workspaceListId: ws.workspaceListId,
-                name: ws.name,
-                branch: ws.branch,
-                path: ws.path,
-                focusMinutes: Math.round(ws.focusMs / 60_000),
-                chestsEarned: ws.chestsEarned
-              },
-              now,
-              this.armory
-            )
-          }
-        }
-        if (archived.length > 0) {
-          await this.persistence.flushNow(this.getStateRef, now)
-        }
-      } catch (err) {
-        this.orca.log(`workspace.list reconcile skipped: ${String(err)}`)
-      }
-    }
-
-    this.registerEventsAndHooks()
-    this.registerPanelHandlers()
-
-    this.lastTickAt = Date.now()
+    this.lastTickAt = now
+    this.registerListeners()
+    this.registerHandlers()
     this.restartTimer()
     await this.updateStatusBar()
-    this.broadcastState(true)
+    this.broadcastState()
   }
 
-  private registerEventsAndHooks(): void {
+  private registerListeners(): void {
     this.orca.events.on('workspace.created', (payload) => {
+      const p = payload as unknown as { workspaceId?: string; id?: string; kind?: string; name?: string; branch?: string | null; path?: string }
+      const id = p?.id ?? p?.workspaceId ?? ''
+      if (!id) return
       this.resolver.registerWorkspace({
-        workspaceListId: payload.workspaceListId ?? payload.workspaceId,
-        eventWorkspaceId: payload.workspaceId,
-        kind: payload.kind,
-        name: payload.branch || payload.path.split('/').pop() || 'worktree',
-        branch: payload.branch,
-        path: payload.path,
+        workspaceListId: id,
+        eventWorkspaceId: p?.workspaceId,
+        kind: p?.kind === 'folder' ? 'folder' : 'worktree',
+        name: p?.name ?? id,
+        branch: p?.branch ?? null,
+        path: p?.path ?? '',
         now: Date.now()
       })
-      this.broadcastState(false)
+      void this.updateStatusBar()
+      this.broadcastState()
     })
 
-    this.orca.events.on('workspace.removed', async (payload) => {
+    this.orca.events.on('workspace.removed', (payload) => {
+      const p = payload as unknown as { workspaceId?: string; id?: string; path?: string }
       const removed = this.resolver.remove({
-        workspaceListId: payload.workspaceListId,
-        workspaceId: payload.workspaceId,
-        path: payload.path
+        workspaceListId: p?.id,
+        workspaceId: p?.workspaceId,
+        path: p?.path
       })
-      if (removed && (removed.focusMs > 0 || removed.chestsEarned > 0)) {
-        const now = Date.now()
-        const rec = archiveWorktreeRecord(
-          this.player,
-          this.history,
-          {
-            workspaceListId: removed.workspaceListId,
-            name: removed.name,
-            branch: removed.branch,
-            path: removed.path,
-            focusMinutes: Math.round(removed.focusMs / 60_000),
-            chestsEarned: removed.chestsEarned
-          },
-          now,
-          this.armory
-        )
-        this.appendLogs([
-          {
-            at: now,
-            kind: 'system',
-            text: `归档 ${rec.name}：星尘 +${rec.crystalsEarned}`,
-            opsText: `archived ${rec.name}: tok+${rec.crystalsEarned}`
-          }
-        ])
-        await this.persistence.flushNow(this.getStateRef, now)
+      if (removed) {
+        const mins = Math.floor(removed.focusMs / FOCUS_MINUTE_MS)
+        if (mins > 0) {
+          ;({ player: this.state.player, history: this.state.history } = archiveFocus(
+            this.state.player,
+            this.state.history,
+            removed.name || removed.workspaceListId,
+            mins,
+            Date.now()
+          ))
+          this.persistence.markDirty()
+        }
       }
-      this.broadcastState(false)
-      await this.updateStatusBar()
+      void this.updateStatusBar()
+      this.broadcastState()
     })
 
-    this.orca.events.on('workspace.changed', (payload) => {
-      if (payload.context?.workspaceId) {
-        this.resolver.linkAlias(payload.context.workspaceId, payload.context.workspaceId)
-      }
+    this.orca.events.on('workspace.changed', () => {
+      void this.reconcileWorkspaces(Date.now()).then(async () => {
+        await this.updateStatusBar()
+        this.broadcastState()
+      })
     })
 
-    this.orca.events.on('agent.status.changed', async (payload) => {
-      const now = payload.receivedAt || Date.now()
-      const ws = this.resolver.resolve({
-        workspaceListId: payload.workspaceListId,
-        workspaceId: payload.workspaceId
-      })
+    this.orca.events.on('agent.status.changed', (payload) => {
+      const p = payload as unknown as {
+        workspaceId?: string
+        paneId?: string
+        status?: string
+        outcome?: string
+        durationMs?: number
+      }
+      const status = String(p?.status ?? '')
+      const outcome = String(p?.outcome ?? (status === 'done' ? 'success' : ''))
+      const now = Date.now()
+      const ws = this.resolver.resolve({ workspaceId: p?.workspaceId })
+      const paneKey = p?.paneId ?? '__default__'
+      let durationMs = typeof p?.durationMs === 'number' ? p.durationMs : 0
 
-      if (!ws) return
-
-      const prevPane = ws.panes.get(payload.paneKey)
-      const startedAt = payload.mainAgent?.stateStartedAt ?? prevPane?.stateStartedAt ?? now
-      ws.panes.set(payload.paneKey, { state: payload.state, stateStartedAt: startedAt })
-
-      if (payload.state === 'working') {
-        ws.lastWorkingAt = now
-      } else if (payload.state === 'done') {
-        const durationMs = now - startedAt
-        const isSuccess = payload.mainAgent?.outcome === 'success'
-        if (isSuccess && durationMs >= MIN_DONE_DURATION_MS && !this.player.sleeping) {
-          const rng = createSeededRng(this.combat)
-          const daoAwarded = awardDaoHeart(this.player)
-          const awarded = awardFocusChest(this.player, this.combat, now, ws.name, rng)
-          if (awarded) {
-            ws.chestsEarned += 1
-            this.appendLogs([
-              {
-                at: now,
-                kind: 'loot',
-                text: `${ws.name} 完工，获得专注宝箱×1`,
-                opsText: `${ws.name} done, queue_job+1`
-              }
-            ])
+      if (ws) {
+        const prev = ws.panes.get(paneKey)
+        if (status === 'working') {
+          ws.panes.set(paneKey, { state: 'working', stateStartedAt: now })
+          ws.lastWorkingAt = now
+        } else if (status === 'done') {
+          if (durationMs <= 0 && prev && prev.state === 'working') {
+            durationMs = Math.max(0, now - prev.stateStartedAt)
           }
-          if (daoAwarded || awarded) {
-            await this.persistence.flushNow(this.getStateRef, now)
-          }
+          ws.panes.set(paneKey, { state: 'done', stateStartedAt: now })
         }
       }
 
-      this.broadcastState(false)
-      await this.updateStatusBar()
+      if (status === 'done' && outcome === 'success' && durationMs >= 30_000) {
+        const before = this.state.player.focusChests
+        this.state.player = awardAgentChest(this.state.player, outcome, durationMs)
+        if (this.state.player.focusChests > before) {
+          if (ws) ws.chestsEarned++
+          this.persistence.markDirty()
+          void this.updateStatusBar()
+          this.broadcastState()
+        }
+      }
     })
 
-    this.orca.hooks.on('agent.tool.after', (event) => {
-      if (this.player.sleeping) return
-      // Only local terminals fire agent.tool.after; safely ignore unresolved workspace
-      const ws = event.workspaceId
-        ? this.resolver.resolve({ workspaceId: event.workspaceId })
-        : null
-      if (event.workspaceId && !ws) return
-
-      const rng = createSeededRng(this.combat)
-      const res = applyToolHookAura(this.player, Date.now(), rng, this.armory)
-      if (res.accepted) {
-        if (res.reward?.kind === 'seed') {
-          this.appendLogs([
-            {
-              at: Date.now(),
-              kind: 'loot',
-              text: `专注满溢，获种子×1`,
-              opsText: `focus_bar full, seed+1`
-            }
-          ])
-        } else if (res.reward?.kind === 'mastery') {
-          this.appendLogs([
-            {
-              at: Date.now(),
-              kind: 'loot',
-              text: `专注满溢，专精池+${res.reward.xp}`,
-              opsText: `focus_bar full, pool+${res.reward.xp}`
-            }
-          ])
+    this.orca.hooks.on('agent.tool.after', (_event, next) => {
+      const now = Date.now()
+      if (!this.state.player.sleeping && now - this.lastToolAt >= TOOL_HOOK_COOLDOWN_MS) {
+        this.lastToolAt = now
+        this.focusAccumMs += 10_000
+        if (this.focusAccumMs >= FOCUS_MINUTE_MS) {
+          const mins = Math.floor(this.focusAccumMs / FOCUS_MINUTE_MS)
+          this.focusAccumMs -= mins * FOCUS_MINUTE_MS
+          this.state.player = addFocusMinutes(this.state.player, mins)
+          this.persistence.markDirty()
         }
-        this.persistence.markDirty(this.getStateRef)
-        this.broadcastState(false)
       }
+      return next()
     })
   }
 
-  private registerPanelHandlers(): void {
+  private registerHandlers(): void {
     this.orca.panels.handle('state.get', async () => {
-      this.panelOpenCount = 1
-      this.lastPanelPingAt = Date.now()
-      if (this.currentTickMs !== PANEL_TICK_MS && !this.player.sleeping) {
-        this.restartTimer()
-      }
-      return this.buildSnapshot(Date.now()) as unknown as JsonValue
-    })
-
-    this.orca.panels.handle('panel.ping', async () => {
-      this.panelOpenCount = 1
-      this.lastPanelPingAt = Date.now()
-      if (this.currentTickMs !== PANEL_TICK_MS && !this.player.sleeping) {
-        this.restartTimer()
-      }
-      return { ok: true }
+      return this.buildStatePayload() as unknown as JsonValue
     })
 
     this.orca.panels.handle('catalog.get', async () => {
-      const items = Object.fromEntries(
-        Object.entries(ITEMS).map(([id, def]) => [
-          id,
-          {
-            name: def.name,
-            ops: def.opsName,
-            cat: def.category,
-            sell: def.sellPrice,
-            slot: def.slot,
-            atk: def.atkBonus,
-            str: def.strBonus,
-            def: def.defBonus,
-            dr: def.dr ? Math.round(def.dr * 100) : undefined,
-            heal: def.healAmount,
-            gz: def.category === 'gear' ? getGearZone(id) : undefined,
-            gk: def.category === 'gear' ? getDefaultGridKind(id) : undefined,
-            metal: def.category === 'gear' ? getGearMetalTier(id) : undefined,
-            element: def.element,
-            cc: def.combatClass
-          }
-        ])
-      )
-      const recipes = Object.fromEntries(
-        Object.entries(RECIPES_BY_SKILL).map(([skill, list]) => [
-          skill,
-          list.map((r) => ({
-            id: r.id,
-            name: r.name,
-            ops: r.opsName,
-            lv: r.levelReq,
-            ms: r.durationMs,
-            out: r.outputItemId,
-            inputs: r.inputs
-          }))
-        ])
-      )
-      const crops = CROPS.map((c) => ({
-        id: c.id,
-        name: c.name,
-        ops: c.opsName,
-        seedId: c.seedItemId,
-        price: c.seedPrice,
-        target: c.growTarget
-      }))
-      const areas = COMBAT_AREAS.map((a) => ({
-        id: a.id,
-        name: a.name,
-        ops: a.opsName,
-        range: a.levelRange,
-        isDungeon: a.isDungeon
-      }))
-      const m3Areas = M3_AREAS.map((a) => ({
-        id: a.id,
-        name: a.name,
-        ops: a.opsName,
-        range: a.levelRange,
-        isDungeon: a.isDungeon,
-        element: a.element ?? null,
-        tribulation: Boolean(a.tribulation),
-        clearCrystals: a.clearCrystals ?? 3
-      }))
-      const poolCaps = {
-        mining: getMasteryPoolCap('mining'),
-        smithing: getMasteryPoolCap('smithing'),
-        alchemy: getMasteryPoolCap('alchemy'),
-        farming: getMasteryPoolCap('farming'),
-        woodcutting: getMasteryPoolCap('woodcutting'),
-        fishing: getMasteryPoolCap('fishing')
-      }
-      const qualities = Object.fromEntries(
-        Object.entries(QUALITY_TIERS).map(([tier, m]) => [
-          tier,
-          { label: m.label, ops: m.opsLabel, mult: m.gearMult, dr: m.drBonus }
-        ])
-      )
-      const forgeMetals = ['bronze', 'iron', 'amethyst'] as const
-      const representativeGear: Record<(typeof forgeMetals)[number], string> = {
-        bronze: 'bronze_sword',
-        iron: 'iron_sword',
-        amethyst: 'amethyst_sword'
-      }
-      const forgeQualityCosts = Object.fromEntries(
-        forgeMetals.map((metal) => [
-          metal,
-          {
-            spirit: getQualityUpgradeCost(representativeGear[metal], 'common'),
-            treasure: getQualityUpgradeCost(representativeGear[metal], 'spirit'),
-            immortal: getQualityUpgradeCost(representativeGear[metal], 'treasure')
-          }
-        ])
-      )
-      const forgeTemperCosts = Object.fromEntries(
-        forgeMetals.map((metal) => [
-          metal,
-          [0, 1, 2, 3].map((star) => getTemperMaterialCost(representativeGear[metal], star))
-        ])
-      )
-      const bossReadiness = Object.fromEntries(
-        Object.values(MONSTERS)
-          .filter((m) => m.isBoss)
-          .map((m) => {
-            const mechanic = m.bossMechanic ?? 'shield_heavy'
-            const heavyMul =
-              mechanic === 'flame_burst'
-                ? 1.9
-                : mechanic === 'frost_prison'
-                  ? 1.8
-                  : mechanic === 'star_shield'
-                    ? 2.0
-                    : 1.75
-            const hint = BOSS_MECHANIC_HINTS[mechanic]
-            const bossArea = [...COMBAT_AREAS, ...M3_AREAS].find((a) =>
-              a.monsterIds.includes(m.id)
-            )
-            return [
-              m.id,
-              {
-                id: m.id,
-                name: m.name,
-                ops: m.opsName,
-                level: m.level,
-                maxHit: m.maxHit,
-                heavyMul,
-                mechanic,
-                areaId: bossArea?.id ?? null,
-                areaName: bossArea?.name ?? '',
-                areaOps: bossArea?.opsName ?? '',
-                hintZh: hint.zh,
-                hintOps: hint.ops
-              }
-            ]
-          })
-      )
-      const auxVariants = AUX_VARIANT_ORDER.map((itemId) => {
-        const variant = AUX_VARIANTS[itemId]
-        const label = GRID_KIND_LABELS[variant.kind]
-        return {
-          itemId,
-          kind: variant.kind,
-          itemName: ITEMS[itemId]?.name ?? itemId,
-          itemOps: ITEMS[itemId]?.opsName ?? itemId,
-          skillZh: label.zh,
-          skillOps: label.ops
-        }
-      })
-      const gridSkills = Object.fromEntries(
-        Object.entries(GRID_SKILLS).map(([id, s]) => [
-          id,
-          { name: s.name, ops: s.opsName, zone: s.zone, kind: s.kind, perLevel: s.perLevel, cap: s.cap ?? null }
-        ])
-      )
-      const techniques = TECHNIQUES.map((t) => ({
-        id: t.id,
-        name: t.name,
-        ops: t.opsName,
-        roleZh: t.roleZh,
-        roleOps: t.roleOps,
-        descZh: t.descZh,
-        descOps: t.descOps,
-        effect: t.effect
-      }))
-      const codexSets = CODEX_SETS.map((s) => ({
-        id: s.id,
-        name: s.name,
-        ops: s.opsName,
-        kind: s.kind,
-        requiredIds: s.requiredIds,
-        title: s.titleZh,
-        titleOps: s.titleOps,
-        bonusZh: s.bonusZh,
-        bonusOps: s.bonusOps
-      }))
-      const guardians = GUARDIAN_IDS.map((id) => {
-        const def = GUARDIANS[id]
-        return {
-          id: def.id,
-          name: def.name,
-          ops: def.opsName,
-          descZh: def.descZh,
-          descOps: def.descOps,
-          summonEveryHits: def.summonEveryHits,
-          summonKind: def.summonKind,
-          unlockZh: def.unlockZh,
-          unlockOps: def.unlockOps,
-          unlock: def.unlock,
-          tiers: def.tiers
-        }
-      })
-      const tribulationAffixes = TRIBULATION_AFFIX_ORDER.map((id) => TRIBULATION_AFFIXES[id])
-      return {
-        items,
-        recipes,
-        crops,
-        areas,
-        poolCaps,
-        qualities,
-        forgeQualityCosts,
-        forgeTemperCosts,
-        bossReadiness,
-        auxVariants,
-        gridSkills,
-        gridZones: GRID_ZONES,
-        techniques,
-        techniqueSlotRules: TECHNIQUE_SLOT_RULES,
-        codexSets,
-        m3Areas,
-        guardians,
-        guardianMaxTier: MAX_GUARDIAN_TIER,
-        guardianUpgradeCrops: GUARDIAN_UPGRADE_CROPS,
-        guardianIds: GUARDIAN_IDS,
-        kinRoles: KIN_ROLE_META,
-        kinRoleList: KIN_ROLE_LIST,
-        kinPaths: KIN_PATH_META,
-        kinRecruitCost: KIN_RECRUIT_COST,
-        kinMaxRecruits: MAX_KIN_RECRUITS,
-        kinMaxDisciples: KIN_MAX_DISCIPLES,
-        maxKinMembers: MAX_KIN_MEMBERS,
-        stationCaps: STATION_CAPS_BY_REALM,
-        elements: ELEMENT_META,
-        combatClasses: COMBAT_CLASS_META,
-        tribulationAffixes,
-        tribulationTotalWaves: TRIBULATION_TOTAL_WAVES,
-        chestTiers: CHEST_TIER_META,
-        goldChestBaseChance: GOLD_CHEST_BASE_CHANCE,
-        purpleChestBaseChance: PURPLE_CHEST_BASE_CHANCE,
-        goldPityThreshold: GOLD_PITY_THRESHOLD,
-        burst: {
-          max: BURST_MAX,
-          hitGain: BURST_HIT_GAIN,
-          chainWindowMs: CHAIN_WINDOW_MS,
-          chainWaitMs: CHAIN_WAIT_MS,
-          discipleIntervalMs: DISCIPLE_ATTACK_INTERVAL_MS
-        },
-        farmPlotCount: FARM_PLOT_COUNT,
-        farmGolemCost: FARM_GOLEM_COST,
-        armoryCapacity: ARMORY_CAPACITY,
-        gridSkillLevelByQuality: SKILL_LEVEL_BY_QUALITY,
-        gridMaxStar: MAX_STAR,
-        gridMaxSkillLevel: MAX_SKILL_LEVEL,
-        nurtureStages: NURTURE_STAGES,
-        nurtureMaxStage: MAX_NURTURE_STAGE,
-        nurtureElementUnlockStage: NURTURE_ELEMENT_UNLOCK_STAGE,
-        nurtureElements: NURTURE_ELEMENTS,
-        ascensionLevelReq: ASCENSION_LEVEL_REQ,
-        ascensionPathList: ASCENSION_PATH_LIST,
-        ascensionPaths: ASCENSION_PATHS,
-        immortalBoneCap: IMMORTAL_BONE_CAP
-      } as unknown as JsonValue
+      return this.buildCatalogPayload() as unknown as JsonValue
     })
 
-    this.orca.panels.handle('game.action', async (input) => {
-      const action = input as unknown as GameAction
+    this.orca.panels.handle('action.dispatch', async (input) => {
+      const action = input as unknown as V2Action
+      const opsMode = this.state.player.settings.opsDisguise
       if (!action || typeof action !== 'object' || typeof action.type !== 'string') {
-        throw Object.assign(new Error('Invalid game action'), { code: 'invalid_params' })
+        return {
+          ok: false,
+          message: opsMode ? 'Invalid action.' : '操作指令无效。'
+        } as unknown as JsonValue
       }
-
       const now = Date.now()
-      const wasSleeping = this.player.sleeping
-      const rng = createSeededRng(this.combat)
-      const result = applyGameAction(
-        this.player,
-        this.combat,
-        action,
-        this.getAuraSpeedBonus(),
-        now,
-        rng,
-        this.armory
-      )
-      this.appendLogs(result.logs)
-
-      // Handle sleep transitions carefully: reset baselines on wake
-      if (action.type === 'sleep.set') {
-        if (this.player.sleeping && !wasSleeping) {
-          if (this.tickTimer) {
-            clearInterval(this.tickTimer)
-            this.tickTimer = null
+      const wasSleeping = this.state.player.sleeping
+      try {
+        const result = dispatchV2Action(this.state, action, now)
+        this.state = result.state
+        if (action.type === 'sleep.set') {
+          if (this.state.player.sleeping && !wasSleeping) {
+            if (this.tickTimer) {
+              clearInterval(this.tickTimer)
+              this.tickTimer = null
+            }
+          } else if (!this.state.player.sleeping && wasSleeping) {
+            this.lastTickAt = now
+            this.resolver.resetPaneBaselines(now)
+            this.restartTimer()
           }
-        } else if (!this.player.sleeping && wasSleeping) {
-          this.lastTickAt = now
-          this.resolver.resetPaneBaselines(now)
-          this.restartTimer()
         }
+        await this.persistence.flushNow(this.state, now)
+        await this.updateStatusBar()
+        this.broadcastState()
+        const msg = this.state.player.settings.opsDisguise ? result.message.ops : result.message.zh
+        return {
+          ok: true,
+          message: msg,
+          state: this.buildStatePayload(now)
+        } as unknown as JsonValue
+      } catch (err) {
+        const msg = err instanceof V2Error
+          ? (opsMode ? err.ops : err.zh)
+          : (opsMode ? 'Action failed.' : '操作失败。')
+        return { ok: false, message: msg } as unknown as JsonValue
       }
-
-      if (result.immediateSave) {
-        await this.persistence.flushNow(this.getStateRef, now)
-      }
-
-      await this.updateStatusBar()
-      this.broadcastState(true)
-      return {
-        ok: result.ok,
-        message: result.message ?? null,
-        snapshot: this.buildSnapshot(now)
-      } as unknown as JsonValue
     })
 
     this.orca.panels.handle('save.export', async () => {
-      const payload: ExportPayload = {
+      return {
+        schemaVersion: SCHEMA_VERSION_V2,
         exportedAt: Date.now(),
-        version: '0.1.0',
-        schemaVersion: SCHEMA_VERSION,
-        player: this.player,
-        combat: this.combat,
-        history: this.history,
-        armory: this.armory
-      }
-      return payload as unknown as JsonValue
+        player: this.state.player,
+        roster: this.state.roster,
+        battle: this.state.battle,
+        history: this.state.history
+      } as unknown as JsonValue
     })
 
     this.orca.panels.handle('save.import', async (input) => {
-      const rejectImport = (zh: string, en: string, issues?: unknown[]) => ({
-        ok: false,
-        code: 'invalid_save',
-        message: this.player.settings.opsDisguise ? en : zh,
-        messageZh: zh,
-        messageEn: en,
-        error: { zh, en },
-        issues: issues ?? [],
-        errors: issues ?? []
-      })
-
+      const opsMode = this.state.player.settings.opsDisguise
       const parsed = parseSaveImportInput(input)
       if (!parsed.ok) {
-        return rejectImport(`导入失败：${parsed.zh}`, `import failed: ${parsed.en}`) as unknown as JsonValue
+        return {
+          ok: false,
+          message: opsMode ? parsed.ops : parsed.zh
+        } as unknown as JsonValue
       }
-
-      const validation = validateSavePayload(parsed.value)
-      if (!validation.ok) {
-        const first = validation.issues[0]
-        const zh = `导入失败：${first.path}：${first.zh}`
-        const en = `import failed: ${first.path}: ${first.en}`
-        return rejectImport(zh, en, validation.issues.slice(0, 8)) as unknown as JsonValue
-      }
-
       const now = Date.now()
-      let normalized: ReturnType<typeof normalizeImportedSave>
-      try {
-        normalized = normalizeImportedSave(validation.payload, now)
-      } catch {
-        return rejectImport(
-          '导入失败：存档归一化失败',
-          'import failed: save normalization failed'
-        ) as unknown as JsonValue
+      const validated = validateV2Save(parsed.value, now)
+      if (!validated.ok) {
+        const first = validated.issues[0]
+        return {
+          ok: false,
+          message: opsMode ? `${first.path}: ${first.ops}` : `${first.path}：${first.zh}`,
+          issues: validated.issues.slice(0, 8)
+        } as unknown as JsonValue
       }
-
-      this.player = normalized.player
-      this.combat = normalized.combat
-      this.history = normalized.history
-      this.armory = normalized.armory
-      this.rainTimerMs = { value: 0 }
+      this.state = validated.state
       this.lastTickAt = now
-      this.combatLog = []
-
-      if (this.player.sleeping) {
-        if (this.tickTimer) {
-          clearInterval(this.tickTimer)
-          this.tickTimer = null
-        }
-      } else {
-        this.resolver.resetPaneBaselines(now)
-        this.restartTimer()
-      }
-
-      await this.persistence.flushNow(this.getStateRef, now)
+      this.restartTimer()
+      await this.persistence.flushNow(this.state, now)
       await this.updateStatusBar()
-      this.broadcastState(true)
+      this.broadcastState()
       return {
         ok: true,
-        code: 'imported',
-        message: this.player.settings.opsDisguise ? 'save imported' : '存档已导入',
-        messageZh: '存档已导入',
-        messageEn: 'save imported',
-        snapshot: this.buildSnapshot(now)
+        message: this.state.player.settings.opsDisguise ? 'Save imported.' : '存档已导入。',
+        state: this.buildStatePayload(now)
+      } as unknown as JsonValue
+    })
+
+    this.orca.panels.handle('save.reset', async () => {
+      const now = Date.now()
+      const keepOps = this.state.player.settings.opsDisguise
+      this.state = createV2State(now, DEFAULT_RNG_SEED)
+      this.state.player.settings.opsDisguise = keepOps
+      this.lastTickAt = now
+      this.focusAccumMs = 0
+      this.restartTimer()
+      await this.persistence.flushNow(this.state, now)
+      await this.updateStatusBar()
+      this.broadcastState()
+      return {
+        ok: true,
+        message: keepOps ? 'Save reset.' : '已重置为初始存档。',
+        state: this.buildStatePayload(now)
       } as unknown as JsonValue
     })
   }
@@ -1080,14 +535,12 @@ class WorkerRuntime {
       clearInterval(this.tickTimer)
       this.tickTimer = null
     }
-    this.persistence.dispose()
-    // Fast flush within the 2s deactivate budget
-    await this.persistence.flushNow(this.getStateRef, Date.now())
+    await this.persistence.flushNow(this.state, Date.now())
   }
 }
 
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
-  const runtime = new WorkerRuntime(orca)
+  const runtime = new V2WorkerRuntime(orca)
   activeRuntime = runtime
   await runtime.init()
 }

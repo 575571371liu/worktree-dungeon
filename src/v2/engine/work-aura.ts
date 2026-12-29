@@ -1,0 +1,5 @@
+import type { V2HistoryState,V2PlayerState } from '../protocol'
+export function workAura(count:number):number {return count>=3?.4:count===2?.35:count===1?.25:0}
+export function addFocusMinutes(player:V2PlayerState,minutes:number):V2PlayerState {const p=JSON.parse(JSON.stringify(player)) as V2PlayerState;if(minutes<=0||p.sleeping)return p;const total=p.doubleRateCharge+minutes,cycles=Math.floor(total/180);p.doubleRateCharge=total%180;p.doubleRatePullsLeft+=cycles*20;return p}
+export function awardAgentChest(player:V2PlayerState,outcome:string,durationMs:number):V2PlayerState {const p=JSON.parse(JSON.stringify(player)) as V2PlayerState;if(outcome==='success'&&durationMs>=30000)p.focusChests=Math.min(999,p.focusChests+1);return p}
+export function archiveFocus(player:V2PlayerState,history:V2HistoryState,worktree:string,minutes:number,at:number):{player:V2PlayerState;history:V2HistoryState}{const p=JSON.parse(JSON.stringify(player)) as V2PlayerState,h=JSON.parse(JSON.stringify(history)) as V2HistoryState;h.records.push({worktree,minutes,at});h.records=h.records.slice(-100);p.stardust+=Math.max(0,Math.floor(minutes));return {player:p,history:h}}
