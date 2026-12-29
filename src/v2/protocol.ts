@@ -9,7 +9,7 @@ export type V2PlayerState = {
   schemaVersion: 2; rank: number; xp: number; classLevels: Record<string, number>; classXp: Record<string, number>; materials: Record<string, number>
   gold: number; stardust: number; medals: { bronze: number; silver: number; gold: number }; focusChests: number
   doubleRateCharge: number; doubleRatePullsLeft: number; pityPickCount: number; potionPool: { green: number; blue: number }
-  farm: V2FarmPlot[]; settings: { opsDisguise: boolean; autoSalvageTier: 'off' | 'r' | 'sr'; holdOugi: boolean; faEnabled: boolean; battleSpeed?: 1 | 2 | 3 }
+  farm: V2FarmPlot[]; settings: { opsDisguise: boolean; autoSalvageTier: 'off' | 'r' | 'sr'; holdOugi: boolean; faEnabled: boolean; battleSpeed?: 0.5 | 1 | 2 | 3 }
   sleeping: boolean; unlockedStage: number; lastOfflineReport: V2OfflineReport | null; lastSavedAt: number
 }
 export type V2Preset = { name: string; classId: string; mainhandUid: string | null; gridUids: (string | null)[]; mainSummonIds: (string | null)[]; subSummonIds: (string | null)[]; allyIds: (string | null)[] }

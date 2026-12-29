@@ -386,12 +386,13 @@ function renderBattleTab() {
   const greenDisabled = !boss || b.result || b.potionsLeft.green <= 0 || boss.noPotion > 0 || lowestAliveAllyIndex(b.units) < 0
   const blueDisabled = !boss || b.result || b.potionsLeft.blue <= 0 || boss.noPotion > 0 || !b.units.some((u) => u.hp > 0 && u.hp < u.maxHp)
 
-  const curSpeed = p.settings?.battleSpeed === 3 ? 3 : p.settings?.battleSpeed === 2 ? 2 : 1
+  const rawSpd = p.settings?.battleSpeed
+  const curSpeed = rawSpd === 0.5 || rawSpd === 2 || rawSpd === 3 ? rawSpd : 1
   const controlBar = `
     <div class="card">
       <div class="row">
         <button class="btn btn-sm ${b.faEnabled ? 'btn-active' : ''}" data-act="toggle-fa">FA: ${b.faEnabled ? t('开', 'ON') : t('关', 'OFF')}</button>
-        <button class="btn btn-sm ${curSpeed > 1 ? 'btn-active' : ''}" data-act="cycle-speed">${t('速度', 'Spd')}: ${curSpeed}×</button>
+        <button class="btn btn-sm ${curSpeed !== 1 ? 'btn-active' : ''}" data-act="cycle-speed" title="${t('切换速度: 0.5× / 1× / 2× / 3×', 'Cycle speed: 0.5x / 1x / 2x / 3x')}">${t('速度', 'Spd')}: ${curSpeed}×</button>
         <button class="btn btn-sm ${b.holdOugi ? 'btn-active' : ''}" data-act="toggle-hold">${b.holdOugi ? t('必杀: 留槽', 'Burst: Hold') : t('必杀: 自动', 'Burst: Auto')}</button>
         <button class="btn btn-sm ${b.guardAllQueued ? 'btn-active' : ''}" data-act="guard-all" data-live="guard-all-btn" ${!boss || b.result ? 'disabled' : ''}>${t('全队防御', 'Guard All')}</button>
       </div>
@@ -1543,8 +1544,9 @@ document.addEventListener('click', async (ev) => {
       await dispatch({ type: 'battle.fa', enabled: !state.battle.faEnabled })
       break
     case 'cycle-speed': {
-      const cur = state.player.settings?.battleSpeed === 3 ? 3 : state.player.settings?.battleSpeed === 2 ? 2 : 1
-      const next = cur === 1 ? 2 : cur === 2 ? 3 : 1
+      const raw = state.player.settings?.battleSpeed
+      const cur = raw === 0.5 || raw === 2 || raw === 3 ? raw : 1
+      const next = cur === 0.5 ? 1 : cur === 1 ? 2 : cur === 2 ? 3 : 0.5
       await dispatch({ type: 'settings.set', settings: { battleSpeed: next } })
       break
     }

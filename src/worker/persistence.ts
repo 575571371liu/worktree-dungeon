@@ -153,7 +153,7 @@ function normalizePlayer(raw: Record<string, unknown>, base: V2PlayerState, now:
       holdOugi: typeof settingsRaw.holdOugi === 'boolean' ? settingsRaw.holdOugi : base.settings.holdOugi,
       faEnabled: typeof settingsRaw.faEnabled === 'boolean' ? settingsRaw.faEnabled : base.settings.faEnabled,
       battleSpeed:
-        settingsRaw.battleSpeed === 2 || settingsRaw.battleSpeed === 3
+        settingsRaw.battleSpeed === 0.5 || settingsRaw.battleSpeed === 2 || settingsRaw.battleSpeed === 3
           ? settingsRaw.battleSpeed
           : 1
     },
