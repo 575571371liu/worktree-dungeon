@@ -9,6 +9,7 @@ import {
   getTribulationAffixes,
   getTribulationMonsterDef,
   getTribulationRewards,
+  rollCombatQualityTier,
   type CombatAreaDef,
   type MonsterDef
 } from '../content/combat'
@@ -18,7 +19,9 @@ import {
   CHEST_TIER_TABLES,
   GOLD_PITY_THRESHOLD,
   getItemDef,
+  getGearDropDisplayName,
   getItemDisplayName,
+  makeItemVariant,
   rollChestTier,
   type ChestTableEntry
 } from '../content/items'
@@ -140,6 +143,9 @@ export function enterCombatArea(
   combat.playerAttackMs = 0
   combat.respawnMs = 0
   combat.waveElapsedMs = 0
+  combat.playerChillMs = 0
+  combat.bossBurnMs = 0
+  combat.bossBurnDps = 0
   combat.tribulationLayer = area.tribulation
     ? Math.max(1, Math.floor(player.tribulationLayer || 1))
     : 1
@@ -202,7 +208,12 @@ export function tryAutoEat(
   return totalHealed
 }
 
-function awardCombatXp(player: PlayerState, combat: CombatState, xp: number, armory?: ArmoryState): void {
+export function awardCombatXp(
+  player: PlayerState,
+  combat: CombatState,
+  xp: number,
+  armory?: ArmoryState
+): number {
   const passive = getPassiveBonuses(player, armory)
   const boneBonus = immortalBoneXpBonus(player.ascensionCount ?? 0)
   const totalXp = Math.max(1, Math.round(xp * (1 + Math.max(0, passive.combatXpBonus) + boneBonus)))
@@ -210,6 +221,7 @@ function awardCombatXp(player: PlayerState, combat: CombatState, xp: number, arm
   const mainXp = Math.max(1, totalXp - hpXp)
   player.combatSkills.hitpoints.xp += hpXp
   player.combatSkills[combat.style].xp += mainXp
+  return totalXp
 }
 
 export type OpenChestResult = {
@@ -285,7 +297,7 @@ export function openChest(
           defId: def.baseId,
           quality: entry.quality ?? def.quality,
           variantId: null
-        })
+        }, Date.now(), { applyAutoSalvage: true })
         logs.push(...added.logs)
       }
     } else {
@@ -385,6 +397,9 @@ export function tickCombat(
   if (typeof combat.guardianCharge !== 'number') combat.guardianCharge = 0
   if (typeof combat.guardianSummons !== 'number') combat.guardianSummons = 0
   if (typeof combat.shieldHp !== 'number') combat.shieldHp = 0
+  if (typeof combat.playerChillMs !== 'number') combat.playerChillMs = 0
+  if (typeof combat.bossBurnMs !== 'number') combat.bossBurnMs = 0
+  if (typeof combat.bossBurnDps !== 'number') combat.bossBurnDps = 0
   const noPotion = affixes.includes('no_potion')
   const enemyRegen = affixes.includes('enemy_regen')
   const thickShield = affixes.includes('thick_shield')
@@ -416,6 +431,9 @@ export function tickCombat(
         combat.enemy = spawnEnemyForCombat(combat, area, rng)
         combat.waveElapsedMs = 0
         combat.playerAttackMs = 0
+        combat.playerChillMs = 0
+        combat.bossBurnMs = 0
+        combat.bossBurnDps = 0
         for (const d of combat.disciples) d.attackMs = 0
       }
       continue
@@ -436,13 +454,42 @@ export function tickCombat(
       disablePotion: noPotion
     })
     const grid = currentStats.gridSummary
+    const handleDefeat = (): boolean => {
+      if (combat.currentHp > 0) return false
+      result.defeated = true
+      combat.defeatCount += 1
+      combat.currentHp = currentStats.maxHp
+      combat.enemy = null
+      combat.respawnMs = 0
+      combat.waveElapsedMs = 0
+      combat.shieldHp = 0
+      combat.playerChillMs = 0
+      combat.bossBurnMs = 0
+      combat.bossBurnDps = 0
+      player.action = { kind: 'idle' }
+      result.logs.push({
+        at: now,
+        kind: 'system',
+        text: area.tribulation
+          ? `败退回营地，大秘境停留第${combat.tribulationLayer}层（无惩罚）`
+          : `重伤败退回营地，已恢复满血（未损失武器）`,
+        opsText: area.tribulation
+          ? `run failed, chaos layer ${combat.tribulationLayer} kept (no penalty)`
+          : `run failed, recovered hp (loadout intact)`
+      })
+      return true
+    }
     const discipleInterval = Math.max(
       900,
       Math.round(DISCIPLE_ATTACK_INTERVAL_MS / Math.max(0.1, currentStats.speedMul))
     )
 
     const timeToTimeout = Math.max(0, WAVE_TIMEOUT_MS - combat.waveElapsedMs)
-    const timeToPlayerAtk = Math.max(0, currentStats.attackIntervalMs - combat.playerAttackMs)
+    const effectivePlayerAttackIntervalMs = Math.max(
+      800,
+      Math.round(currentStats.attackIntervalMs * (combat.playerChillMs > 0 ? 1.3 : 1))
+    )
+    const timeToPlayerAtk = Math.max(0, effectivePlayerAttackIntervalMs - combat.playerAttackMs)
     const timeToEnemyAtk = Math.max(0, enemy.attackIntervalMs - enemy.attackMs)
     let timeToDiscipleAtk = Infinity
     for (const d of combat.disciples) {
@@ -471,6 +518,9 @@ export function tickCombat(
     combat.playerAttackMs += step
     enemy.attackMs += step
     combat.combatClockMs += step
+    if (combat.playerChillMs > 0) {
+      combat.playerChillMs = Math.max(0, combat.playerChillMs - step)
+    }
     for (const d of combat.disciples) {
       d.attackMs += step
       if (d.waitMs > 0) d.waitMs = Math.min(waitDoneMs, d.waitMs + step)
@@ -491,6 +541,32 @@ export function tickCombat(
         enemy.maxHp,
         enemy.hp + enemy.maxHp * TRIBULATION_NO_POTION_REGEN_PER_SEC * (step / 1000)
       )
+    }
+    // Boss flame burn (flame_burst counter: regen/shield/water/DR reduce it)
+    if (combat.bossBurnMs > 0 && step > 0 && combat.currentHp > 0 && enemy.hp > 0) {
+      const burnMs = Math.min(step, combat.bossBurnMs)
+      combat.bossBurnMs = Math.max(0, combat.bossBurnMs - step)
+      if (combat.bossBurnMs === 0) combat.bossBurnDps = 0
+      const burnDmg = Math.max(
+        0,
+        Math.floor(((combat.bossBurnDps * burnMs) / 1000) * (1 - currentStats.dr))
+      )
+      if (burnDmg > 0) {
+        let hpLoss = burnDmg
+        if (combat.shieldHp > 0) {
+          const absorbed = Math.min(combat.shieldHp, hpLoss)
+          combat.shieldHp -= absorbed
+          hpLoss -= absorbed
+        }
+        combat.currentHp = Math.max(0, combat.currentHp - hpLoss)
+        result.logs.push({
+          at: now,
+          kind: 'boss',
+          text: `烈焰灼烧 -${burnDmg}`,
+          opsText: `flame_burn -${burnDmg}`
+        })
+        if (combat.currentHp <= 0 && handleDefeat()) break
+      }
     }
 
     refreshChainWindow(combat)
@@ -734,9 +810,9 @@ export function tickCombat(
     if (eventFired) maybeReleaseFullBursts()
 
     // 3c. Player attack event
-    if (combat.playerAttackMs >= currentStats.attackIntervalMs && enemy.hp > 0) {
+    if (combat.playerAttackMs >= effectivePlayerAttackIntervalMs && enemy.hp > 0) {
       eventFired = true
-      combat.playerAttackMs -= currentStats.attackIntervalMs
+      combat.playerAttackMs -= effectivePlayerAttackIntervalMs
       const hitChance = calcHitChance(currentStats.accuracyRating, enemy.evasion)
       const shieldBreakMul = 1 - grid.shieldBreak
       const maxStrikes = grid.doubleStrikeChance > 0 ? 2 : 1
@@ -818,6 +894,7 @@ export function tickCombat(
         player.spiritStones += stones
         const lootNotes: string[] = [`+${stones}金币`]
         const opsLootNotes: string[] = [`+${stones}g`]
+        const autoSalvageNotes: BilingualNote[] = []
         for (const drop of monsterDef.drops) {
           const chance = Math.min(0.95, drop.chance * (1 + grid.lootBonus))
           if (rng() < chance) {
@@ -827,12 +904,50 @@ export function tickCombat(
             opsLootNotes.push(`${getItemDisplayName(drop.itemId, true)}x${qty}`)
           }
         }
+        for (const gearDrop of monsterDef.gearDrops ?? []) {
+          const chance = Math.min(1, gearDrop.chance * (1 + grid.lootBonus))
+          if (rng() < chance) {
+            const qty = gearDrop.min + Math.floor(rng() * (gearDrop.max - gearDrop.min + 1))
+            for (let n = 0; n < qty; n++) {
+              const quality = rollCombatQualityTier(
+                monsterDef.level,
+                Boolean(monsterDef.isBoss),
+                area.tribulation ? combat.tribulationLayer : 0,
+                rng
+              )
+              const dropNameZh = getGearDropDisplayName(gearDrop.itemId, quality, false)
+              const dropNameOps = getGearDropDisplayName(gearDrop.itemId, quality, true)
+              if (armory) {
+                const added = addGearToArmory(
+                  armory,
+                  player,
+                  { defId: gearDrop.itemId, quality, variantId: null },
+                  now,
+                  { applyAutoSalvage: true }
+                )
+                if (added.item) {
+                  lootNotes.push(dropNameZh)
+                  opsLootNotes.push(dropNameOps)
+                } else {
+                  autoSalvageNotes.push(...added.logs)
+                }
+              } else {
+                addItem(player.inventory, makeItemVariant(gearDrop.itemId, quality), 1)
+                lootNotes.push(dropNameZh)
+                opsLootNotes.push(dropNameOps)
+              }
+            }
+          }
+        }
         result.logs.push({
           at: now,
           kind: 'loot',
           text: `击败 ${enemy.name}：${lootNotes.join(' ')}`,
           opsText: `cleared ${enemy.opsName}: ${opsLootNotes.join(' ')}`
         })
+        for (const note of autoSalvageNotes) {
+          result.logs.push({ at: now, kind: 'loot', text: note.text, opsText: note.opsText })
+        }
       }
 
       if (combat.isDungeon) {
@@ -889,6 +1004,9 @@ export function tickCombat(
           combat.respawnMs = RESPAWN_MS
           combat.waveElapsedMs = 0
           combat.playerAttackMs = 0
+          combat.playerChillMs = 0
+          combat.bossBurnMs = 0
+          combat.bossBurnDps = 0
           combat.chainCount = 0
           combat.chainDamageSum = 0
         } else {
@@ -897,12 +1015,18 @@ export function tickCombat(
           combat.respawnMs = RESPAWN_MS
           combat.waveElapsedMs = 0
           combat.playerAttackMs = 0
+          combat.playerChillMs = 0
+          combat.bossBurnMs = 0
+          combat.bossBurnDps = 0
         }
       } else {
         combat.enemy = null
         combat.respawnMs = RESPAWN_MS
         combat.waveElapsedMs = 0
         combat.playerAttackMs = 0
+        combat.playerChillMs = 0
+        combat.bossBurnMs = 0
+        combat.bossBurnDps = 0
       }
       continue
     }
@@ -915,18 +1039,20 @@ export function tickCombat(
       let actionLabel = ''
       let opsActionLabel = ''
       let heavyHit = false
+      let bossStepIdx = -1
 
       if (monsterDef?.isBoss) {
         const stepIdx = enemy.step % 3
+        bossStepIdx = stepIdx
         const mechanic = monsterDef.bossMechanic ?? 'shield_heavy'
         const shieldBase =
           mechanic === 'flame_burst'
-            ? 0.2
+            ? 0.22
             : mechanic === 'frost_prison'
-              ? 0.3
+              ? 0.35
               : mechanic === 'star_shield'
-                ? 0.35
-                : 0.25
+                ? 0.42
+                : 0.52
         const heavyBase =
           mechanic === 'flame_burst'
             ? 1.9
@@ -958,6 +1084,10 @@ export function tickCombat(
         } else if (stepIdx === 2) {
           enemy.shieldBonusDr = 0
           dmgMult = heavyBase
+          if (mechanic === 'star_shield' && currentStats.dr < 0.35) {
+            // Judgment slam punishes low-DR glass cannons; high DR% is the counter.
+            dmgMult *= 1.25
+          }
           heavyHit = true
           actionLabel =
             mechanic === 'flame_burst'
@@ -1027,6 +1157,18 @@ export function tickCombat(
           opsText: `${enemy.opsName}${opsActionLabel ? `:${opsActionLabel}` : ''} -${mitigated}`
         })
 
+        if (bossStepIdx === 2) {
+          if (monsterDef?.bossMechanic === 'flame_burst') {
+            combat.bossBurnMs = 6000
+            combat.bossBurnDps = Math.max(
+              1,
+              Math.floor(enemy.maxHit * 0.12 * enemyElemMul * enemyClassMul)
+            )
+          } else if (monsterDef?.bossMechanic === 'frost_prison') {
+            combat.playerChillMs = 6000
+          }
+        }
+
         const healed = tryAutoEat(player, combat, currentStats.maxHp, !noPotion)
         if (healed > 0) {
           result.logs.push({
@@ -1045,25 +1187,7 @@ export function tickCombat(
         })
       }
 
-      if (combat.currentHp <= 0) {
-        result.defeated = true
-        combat.defeatCount += 1
-        combat.currentHp = currentStats.maxHp
-        combat.enemy = null
-        combat.respawnMs = 0
-        combat.waveElapsedMs = 0
-        combat.shieldHp = 0
-        player.action = { kind: 'idle' }
-        result.logs.push({
-          at: now,
-          kind: 'system',
-          text: area.tribulation
-            ? `败退回营地，大秘境停留第${combat.tribulationLayer}层（无惩罚）`
-            : `重伤败退回营地，已恢复满血（未损失武器）`,
-          opsText: area.tribulation
-            ? `run failed, chaos layer ${combat.tribulationLayer} kept (no penalty)`
-            : `run failed, recovered hp (loadout intact)`
-        })
+      if (combat.currentHp <= 0 && handleDefeat()) {
         break
       }
     }

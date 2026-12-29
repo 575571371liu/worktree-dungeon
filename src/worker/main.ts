@@ -1,10 +1,12 @@
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import {
+  BOSS_MECHANIC_HINTS,
   AREA_BY_ID,
   COMBAT_AREAS,
   COMBAT_CLASS_META,
   ELEMENT_META,
   M3_AREAS,
+  MONSTERS,
   TRIBULATION_AFFIXES,
   TRIBULATION_AFFIX_ORDER,
   TRIBULATION_TOTAL_WAVES
@@ -32,7 +34,8 @@ import {
   GOLD_PITY_THRESHOLD,
   ITEMS,
   PURPLE_CHEST_BASE_CHANCE,
-  QUALITY_TIERS
+  QUALITY_TIERS,
+  getGearMetalTier
 } from '../content/items'
 import {
   MAX_NURTURE_STAGE,
@@ -42,7 +45,12 @@ import {
 } from '../content/nurture'
 import { ALL_RECIPES, getMasteryPoolCap, RECIPES_BY_SKILL } from '../content/skills'
 import { TECHNIQUES, TECHNIQUE_SLOT_RULES } from '../content/techniques'
-import { ARMORY_CAPACITY, createInitialArmoryState } from '../engine/armory'
+import {
+  ARMORY_CAPACITY,
+  createInitialArmoryState,
+  getQualityUpgradeCost,
+  getTemperMaterialCost
+} from '../engine/armory'
 import {
   ASCENSION_LEVEL_REQ,
   ASCENSION_PATH_LIST,
@@ -176,6 +184,10 @@ class WorkerRuntime {
   private getAuraSpeedBonus(): number {
     if (this.player.sleeping) return 0
     return computeAuraSpeedBonus(this.resolver.countWorkingWorktrees())
+  }
+
+  private getRng(): () => number {
+    return createSeededRng(this.combat)
   }
 
   private getActiveWorktreeSummaries(): ActiveWorktreeSummary[] {
@@ -474,7 +486,13 @@ class WorkerRuntime {
     if (this.player.sleeping) {
       await this.updateStatusBar()
     } else {
-      const report = applyOfflineProgress(this.player, now, this.armory)
+      const report = applyOfflineProgress(
+        this.player,
+        now,
+        this.combat,
+        this.armory,
+        this.getRng()
+      )
       if (report || loaded.armoryMigrated || loaded.playerMigrated) {
         await this.persistence.flushNow(this.getStateRef, now)
       }
@@ -694,6 +712,7 @@ class WorkerRuntime {
             heal: def.healAmount,
             gz: def.category === 'gear' ? getGearZone(id) : undefined,
             gk: def.category === 'gear' ? getDefaultGridKind(id) : undefined,
+            metal: def.category === 'gear' ? getGearMetalTier(id) : undefined,
             element: def.element,
             cc: def.combatClass
           }
@@ -747,7 +766,68 @@ class WorkerRuntime {
         fishing: getMasteryPoolCap('fishing')
       }
       const qualities = Object.fromEntries(
-        Object.entries(QUALITY_TIERS).map(([tier, m]) => [tier, { label: m.label, ops: m.opsLabel }])
+        Object.entries(QUALITY_TIERS).map(([tier, m]) => [
+          tier,
+          { label: m.label, ops: m.opsLabel, mult: m.gearMult, dr: m.drBonus }
+        ])
+      )
+      const forgeMetals = ['bronze', 'iron', 'amethyst'] as const
+      const representativeGear: Record<(typeof forgeMetals)[number], string> = {
+        bronze: 'bronze_sword',
+        iron: 'iron_sword',
+        amethyst: 'amethyst_sword'
+      }
+      const forgeQualityCosts = Object.fromEntries(
+        forgeMetals.map((metal) => [
+          metal,
+          {
+            spirit: getQualityUpgradeCost(representativeGear[metal], 'common'),
+            treasure: getQualityUpgradeCost(representativeGear[metal], 'spirit'),
+            immortal: getQualityUpgradeCost(representativeGear[metal], 'treasure')
+          }
+        ])
+      )
+      const forgeTemperCosts = Object.fromEntries(
+        forgeMetals.map((metal) => [
+          metal,
+          [0, 1, 2, 3].map((star) => getTemperMaterialCost(representativeGear[metal], star))
+        ])
+      )
+      const bossReadiness = Object.fromEntries(
+        Object.values(MONSTERS)
+          .filter((m) => m.isBoss)
+          .map((m) => {
+            const mechanic = m.bossMechanic ?? 'shield_heavy'
+            const heavyMul =
+              mechanic === 'flame_burst'
+                ? 1.9
+                : mechanic === 'frost_prison'
+                  ? 1.8
+                  : mechanic === 'star_shield'
+                    ? 2.0
+                    : 1.75
+            const hint = BOSS_MECHANIC_HINTS[mechanic]
+            const bossArea = [...COMBAT_AREAS, ...M3_AREAS].find((a) =>
+              a.monsterIds.includes(m.id)
+            )
+            return [
+              m.id,
+              {
+                id: m.id,
+                name: m.name,
+                ops: m.opsName,
+                level: m.level,
+                maxHit: m.maxHit,
+                heavyMul,
+                mechanic,
+                areaId: bossArea?.id ?? null,
+                areaName: bossArea?.name ?? '',
+                areaOps: bossArea?.opsName ?? '',
+                hintZh: hint.zh,
+                hintOps: hint.ops
+              }
+            ]
+          })
       )
       const auxVariants = AUX_VARIANT_ORDER.map((itemId) => {
         const variant = AUX_VARIANTS[itemId]
@@ -812,6 +892,9 @@ class WorkerRuntime {
         areas,
         poolCaps,
         qualities,
+        forgeQualityCosts,
+        forgeTemperCosts,
+        bossReadiness,
         auxVariants,
         gridSkills,
         gridZones: GRID_ZONES,

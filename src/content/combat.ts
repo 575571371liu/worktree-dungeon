@@ -1,4 +1,4 @@
-import type { CombatClass, ElementType } from '../protocol'
+import type { CombatClass, ElementType, QualityTier } from '../protocol'
 
 export type DropEntry = {
   itemId: string
@@ -24,10 +24,35 @@ export type MonsterDef = {
   stoneMin: number
   stoneMax: number
   drops: DropEntry[]
+  gearDrops?: DropEntry[]
   isBoss?: boolean
   element: ElementType
   combatClass: CombatClass
   bossMechanic?: BossMechanic
+}
+
+export type BossMechanicHint = {
+  zh: string
+  ops: string
+}
+
+export const BOSS_MECHANIC_HINTS: Record<BossMechanic, BossMechanicHint> = {
+  shield_heavy: {
+    zh: '暗影护盾+裂地重击：需破盾/必杀连锁破盾，并以高减伤/护盾/铁壁药水承伤',
+    ops: 'shield_up + burst_hit: counter with break/batch_flush, high dr/shield/buf_guard'
+  },
+  flame_burst: {
+    zh: '烈焰喷发+灼烧：需恢复盘技/护盾/水元素抗火，避免脆皮',
+    ops: 'flame burst + burn: counter with regen/shield/water element, avoid glass cannon'
+  },
+  frost_prison: {
+    zh: '冰霜禁锢减速+寒冰护甲：需必杀连锁/守护兽/坦克续航',
+    ops: 'frost prison slow + frost armor: counter with batch_flush/sidecar/tank sustain'
+  },
+  star_shield: {
+    zh: '星辉屏障+星陨审判：需连击/必杀连锁破障，并以高减伤抗审判',
+    ops: 'star barrier + judgment slam: counter with dbl_chain/batch_flush + high dr'
+  }
 }
 
 export type CombatAreaDef = {
@@ -95,6 +120,63 @@ export function getCombatClassHitMultiplier(
   return 1
 }
 
+/**
+ * Pure combat gear quality roll by monster level, boss flag and tribulation depth.
+ * Low wilderness stays common-heavy; mid wilderness/blood dungeon bends toward spirit/treasure;
+ * high dungeons and deep tribulation layers push treasure/immortal.
+ */
+export function rollCombatQualityTier(
+  monsterLevel: number,
+  isBoss: boolean,
+  tribulationLayer: number,
+  rng: () => number
+): QualityTier {
+  const lv = Math.max(1, Number.isFinite(monsterLevel) ? monsterLevel : 1)
+  const layer = Math.max(0, Number.isFinite(tribulationLayer) ? Math.floor(tribulationLayer) : 0)
+  const boss = Boolean(isBoss)
+  let spirit = 0.12
+  let treasure = 0.03
+  let immortal = 0
+  if (layer > 0) {
+    const t = Math.min(1, (layer - 1) / 24)
+    spirit = 0.34 + 0.1 * t
+    treasure = 0.22 + 0.25 * t
+    immortal = 0.06 + 0.18 * t
+    if (boss) {
+      spirit += 0.04
+      treasure += 0.12
+      immortal += 0.1
+    }
+  } else if (lv <= 10) {
+    spirit = boss ? 0.2 : 0.13
+    treasure = boss ? 0.05 : 0.025
+    immortal = boss ? 0.004 : 0
+  } else if (lv <= 34) {
+    spirit = boss ? 0.28 : 0.21
+    treasure = boss ? 0.13 : 0.065
+    immortal = boss ? 0.04 : 0.006
+  } else {
+    spirit = boss ? 0.28 : 0.24
+    treasure = boss ? 0.2 : 0.14
+    immortal = boss ? 0.12 : 0.03
+  }
+  spirit = Math.min(0.75, Math.max(0, spirit))
+  treasure = Math.min(0.7, Math.max(0, treasure))
+  immortal = Math.min(0.45, Math.max(0, immortal))
+  const total = spirit + treasure + immortal
+  if (total > 0.95) {
+    const scale = 0.95 / total
+    spirit *= scale
+    treasure *= scale
+    immortal *= scale
+  }
+  const roll = rng()
+  if (roll < immortal) return 'immortal'
+  if (roll < immortal + treasure) return 'treasure'
+  if (roll < immortal + treasure + spirit) return 'spirit'
+  return 'common'
+}
+
 export const MONSTERS: Record<string, MonsterDef> = {
   // 哥布林森林 (Lv1~10)
   slime: {
@@ -114,7 +196,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     drops: [
       { itemId: 'crimson_berry', min: 1, max: 2, chance: 0.45 },
       { itemId: 'seed_crimson_berry', min: 1, max: 1, chance: 0.25 },
-      { itemId: 'copper_ore', min: 1, max: 2, chance: 0.25 }
+      { itemId: 'copper_ore', min: 1, max: 3, chance: 0.5 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.08 }
+    ],
+    gearDrops: [
+      { itemId: 'bronze_helmet', min: 1, max: 1, chance: 0.11 },
+      { itemId: 'bronze_armor', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'bronze_shield', min: 1, max: 1, chance: 0.1 }
     ],
     element: 'water',
     combatClass: 'magic'
@@ -136,7 +225,16 @@ export const MONSTERS: Record<string, MonsterDef> = {
     drops: [
       { itemId: 'seed_gold_rice', min: 1, max: 1, chance: 0.24 },
       { itemId: 'bronze_jade', min: 1, max: 1, chance: 0.06 },
-      { itemId: 'crimson_berry', min: 1, max: 2, chance: 0.35 }
+      { itemId: 'crimson_berry', min: 1, max: 2, chance: 0.35 },
+      { itemId: 'copper_ore', min: 1, max: 3, chance: 0.45 },
+      { itemId: 'iron_ore', min: 1, max: 2, chance: 0.16 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.09 }
+    ],
+    gearDrops: [
+      { itemId: 'bronze_boots', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'bronze_sword', min: 1, max: 1, chance: 0.1 },
+      { itemId: 'bronze_bow', min: 1, max: 1, chance: 0.08 }
     ],
     element: 'wood',
     combatClass: 'melee'
@@ -157,8 +255,16 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMax: 22,
     drops: [
       { itemId: 'seed_rejuv_herb', min: 1, max: 1, chance: 0.2 },
-      { itemId: 'bronze_jade', min: 1, max: 1, chance: 0.1 },
-      { itemId: 'copper_ore', min: 2, max: 3, chance: 0.3 }
+      { itemId: 'copper_ore', min: 2, max: 4, chance: 0.55 },
+      { itemId: 'iron_ore', min: 1, max: 2, chance: 0.28 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.15 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.11 }
+    ],
+    gearDrops: [
+      { itemId: 'bronze_jade', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'bronze_helmet', min: 1, max: 1, chance: 0.1 },
+      { itemId: 'bronze_bow', min: 1, max: 1, chance: 0.08 },
+      { itemId: 'thunder_talisman', min: 1, max: 1, chance: 0.06 }
     ],
     element: 'earth',
     combatClass: 'ranged'
@@ -180,8 +286,17 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 18,
     stoneMax: 32,
     drops: [
-      { itemId: 'iron_ore', min: 1, max: 3, chance: 0.42 },
-      { itemId: 'seed_rejuv_herb', min: 1, max: 1, chance: 0.2 }
+      { itemId: 'iron_ore', min: 2, max: 4, chance: 0.6 },
+      { itemId: 'copper_ore', min: 1, max: 3, chance: 0.4 },
+      { itemId: 'seed_rejuv_herb', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.16 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'amethyst_ore', min: 1, max: 1, chance: 0.1 }
+    ],
+    gearDrops: [
+      { itemId: 'iron_helmet', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'iron_shield', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'thunder_talisman', min: 1, max: 1, chance: 0.1 }
     ],
     element: 'fire',
     combatClass: 'magic'
@@ -201,9 +316,17 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 24,
     stoneMax: 42,
     drops: [
-      { itemId: 'iron_ore', min: 2, max: 4, chance: 0.45 },
+      { itemId: 'iron_ore', min: 2, max: 5, chance: 0.65 },
       { itemId: 'seed_turtle_melon', min: 1, max: 1, chance: 0.16 },
-      { itemId: 'iron_jade', min: 1, max: 1, chance: 0.06 }
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.15 },
+      { itemId: 'amethyst_ore', min: 1, max: 2, chance: 0.16 },
+      { itemId: 'amethyst_shard', min: 1, max: 1, chance: 0.08 }
+    ],
+    gearDrops: [
+      { itemId: 'iron_armor', min: 1, max: 1, chance: 0.14 },
+      { itemId: 'iron_boots', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'iron_sword', min: 1, max: 1, chance: 0.12 }
     ],
     element: 'earth',
     combatClass: 'melee'
@@ -223,10 +346,17 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 32,
     stoneMax: 56,
     drops: [
-      { itemId: 'iron_ore', min: 2, max: 4, chance: 0.35 },
-      { itemId: 'amethyst_ore', min: 1, max: 2, chance: 0.22 },
-      { itemId: 'iron_jade', min: 1, max: 1, chance: 0.09 },
-      { itemId: 'seed_turtle_melon', min: 1, max: 1, chance: 0.2 }
+      { itemId: 'iron_ore', min: 2, max: 4, chance: 0.55 },
+      { itemId: 'amethyst_ore', min: 1, max: 3, chance: 0.3 },
+      { itemId: 'seed_turtle_melon', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'amethyst_shard', min: 1, max: 1, chance: 0.16 }
+    ],
+    gearDrops: [
+      { itemId: 'iron_jade', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'iron_bow', min: 1, max: 1, chance: 0.12 },
+      { itemId: 'iron_sword', min: 1, max: 1, chance: 0.1 }
     ],
     element: 'metal',
     combatClass: 'ranged'
@@ -247,7 +377,16 @@ export const MONSTERS: Record<string, MonsterDef> = {
     xpReward: 110,
     stoneMin: 20,
     stoneMax: 35,
-    drops: [{ itemId: 'iron_ore', min: 1, max: 2, chance: 0.35 }],
+    drops: [
+      { itemId: 'iron_ore', min: 2, max: 4, chance: 0.55 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.14 }
+    ],
+    gearDrops: [
+      { itemId: 'iron_shield', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'iron_helmet', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'iron_armor', min: 1, max: 1, chance: 0.15 }
+    ],
     element: 'fire',
     combatClass: 'melee'
   },
@@ -265,7 +404,17 @@ export const MONSTERS: Record<string, MonsterDef> = {
     xpReward: 145,
     stoneMin: 28,
     stoneMax: 45,
-    drops: [{ itemId: 'iron_ore', min: 2, max: 3, chance: 0.35 }],
+    drops: [
+      { itemId: 'iron_ore', min: 2, max: 4, chance: 0.55 },
+      { itemId: 'amethyst_ore', min: 1, max: 2, chance: 0.22 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.16 }
+    ],
+    gearDrops: [
+      { itemId: 'iron_sword', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'iron_armor', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'iron_boots', min: 1, max: 1, chance: 0.18 }
+    ],
     element: 'fire',
     combatClass: 'melee'
   },
@@ -283,7 +432,17 @@ export const MONSTERS: Record<string, MonsterDef> = {
     xpReward: 180,
     stoneMin: 35,
     stoneMax: 58,
-    drops: [{ itemId: 'amethyst_ore', min: 1, max: 2, chance: 0.3 }],
+    drops: [
+      { itemId: 'amethyst_ore', min: 1, max: 3, chance: 0.4 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.22 },
+      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_shard', min: 1, max: 1, chance: 0.12 }
+    ],
+    gearDrops: [
+      { itemId: 'iron_bow', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'thunder_talisman', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'iron_jade', min: 1, max: 1, chance: 0.2 }
+    ],
     element: 'earth',
     combatClass: 'magic'
   },
@@ -301,7 +460,17 @@ export const MONSTERS: Record<string, MonsterDef> = {
     xpReward: 220,
     stoneMin: 45,
     stoneMax: 72,
-    drops: [{ itemId: 'amethyst_shard', min: 1, max: 1, chance: 0.35 }],
+    drops: [
+      { itemId: 'amethyst_shard', min: 1, max: 2, chance: 0.45 },
+      { itemId: 'amethyst_ore', min: 1, max: 3, chance: 0.35 },
+      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.24 },
+      { itemId: 'star_dust', min: 1, max: 1, chance: 0.1 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_shield', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_helmet', min: 1, max: 1, chance: 0.18 }
+    ],
     element: 'metal',
     combatClass: 'ranged'
   },
@@ -322,8 +491,15 @@ export const MONSTERS: Record<string, MonsterDef> = {
     isBoss: true,
     bossMechanic: 'shield_heavy',
     drops: [
-      { itemId: 'amethyst_shard', min: 1, max: 3, chance: 0.85 },
+      { itemId: 'amethyst_shard', min: 2, max: 4, chance: 0.95 },
+      { itemId: 'star_dust', min: 1, max: 2, chance: 0.45 },
+      { itemId: 'rune_stone', min: 2, max: 3, chance: 0.85 },
+      { itemId: 'amethyst_ore', min: 2, max: 4, chance: 0.75 },
       { itemId: 'seed_turtle_melon', min: 1, max: 2, chance: 0.45 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 1 },
+      { itemId: 'amethyst_armor', min: 1, max: 1, chance: 0.65 }
     ],
     element: 'earth',
     combatClass: 'melee'
@@ -345,8 +521,15 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 60,
     stoneMax: 100,
     drops: [
-      { itemId: 'amethyst_shard', min: 1, max: 2, chance: 0.35 },
-      { itemId: 'star_dust', min: 1, max: 1, chance: 0.1 }
+      { itemId: 'amethyst_shard', min: 1, max: 3, chance: 0.45 },
+      { itemId: 'amethyst_ore', min: 2, max: 4, chance: 0.45 },
+      { itemId: 'star_dust', min: 1, max: 1, chance: 0.15 },
+      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.16 }
+    ],
+    gearDrops: [
+      { itemId: 'iron_sword', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'iron_bow', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'iron_helmet', min: 1, max: 1, chance: 0.16 }
     ],
     element: 'fire',
     combatClass: 'magic'
@@ -366,8 +549,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 75,
     stoneMax: 120,
     drops: [
-      { itemId: 'amethyst_shard', min: 1, max: 2, chance: 0.4 },
-      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.12 }
+      { itemId: 'amethyst_shard', min: 1, max: 3, chance: 0.5 },
+      { itemId: 'star_core', min: 1, max: 1, chance: 0.16 },
+      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.18 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_armor', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_shield', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_helmet', min: 1, max: 1, chance: 0.18 }
     ],
     element: 'fire',
     combatClass: 'melee'
@@ -387,8 +576,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 90,
     stoneMax: 145,
     drops: [
-      { itemId: 'amethyst_shard', min: 2, max: 3, chance: 0.4 },
-      { itemId: 'star_dust', min: 1, max: 1, chance: 0.14 }
+      { itemId: 'amethyst_shard', min: 2, max: 4, chance: 0.5 },
+      { itemId: 'star_dust', min: 1, max: 2, chance: 0.2 },
+      { itemId: 'star_core', min: 1, max: 2, chance: 0.18 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_talisman', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_jade', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_boots', min: 1, max: 1, chance: 0.18 }
     ],
     element: 'fire',
     combatClass: 'magic'
@@ -408,8 +603,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 110,
     stoneMax: 170,
     drops: [
-      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.2 },
-      { itemId: 'star_dust', min: 1, max: 1, chance: 0.18 }
+      { itemId: 'rune_stone', min: 1, max: 3, chance: 0.28 },
+      { itemId: 'star_dust', min: 1, max: 2, chance: 0.24 },
+      { itemId: 'star_core', min: 1, max: 2, chance: 0.24 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_armor', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_bow', min: 1, max: 1, chance: 0.2 }
     ],
     element: 'fire',
     combatClass: 'melee'
@@ -431,9 +632,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     isBoss: true,
     bossMechanic: 'flame_burst',
     drops: [
-      { itemId: 'furnace_core', min: 1, max: 2, chance: 0.85 },
-      { itemId: 'star_dust', min: 1, max: 2, chance: 0.6 },
-      { itemId: 'guardian_shard', min: 1, max: 1, chance: 0.25 }
+      { itemId: 'furnace_core', min: 1, max: 2, chance: 0.95 },
+      { itemId: 'star_dust', min: 2, max: 3, chance: 0.8 },
+      { itemId: 'star_core', min: 2, max: 4, chance: 0.8 },
+      { itemId: 'guardian_shard', min: 1, max: 2, chance: 0.35 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 1 },
+      { itemId: 'amethyst_armor', min: 1, max: 1, chance: 0.7 }
     ],
     element: 'fire',
     combatClass: 'magic'
@@ -455,8 +661,15 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 70,
     stoneMax: 115,
     drops: [
-      { itemId: 'amethyst_shard', min: 1, max: 2, chance: 0.35 },
-      { itemId: 'star_dust', min: 1, max: 1, chance: 0.1 }
+      { itemId: 'amethyst_shard', min: 1, max: 3, chance: 0.45 },
+      { itemId: 'amethyst_ore', min: 2, max: 4, chance: 0.45 },
+      { itemId: 'star_dust', min: 1, max: 1, chance: 0.15 },
+      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.16 }
+    ],
+    gearDrops: [
+      { itemId: 'iron_bow', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'thunder_talisman', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'iron_jade', min: 1, max: 1, chance: 0.16 }
     ],
     element: 'water',
     combatClass: 'magic'
@@ -476,8 +689,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 85,
     stoneMax: 135,
     drops: [
-      { itemId: 'rune_stone', min: 1, max: 1, chance: 0.14 },
-      { itemId: 'amethyst_shard', min: 1, max: 3, chance: 0.35 }
+      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.2 },
+      { itemId: 'amethyst_shard', min: 1, max: 3, chance: 0.5 },
+      { itemId: 'star_core', min: 1, max: 1, chance: 0.16 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_shield', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_helmet', min: 1, max: 1, chance: 0.18 }
     ],
     element: 'water',
     combatClass: 'melee'
@@ -497,8 +716,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 100,
     stoneMax: 160,
     drops: [
-      { itemId: 'amethyst_shard', min: 2, max: 3, chance: 0.4 },
-      { itemId: 'star_dust', min: 1, max: 1, chance: 0.15 }
+      { itemId: 'amethyst_shard', min: 2, max: 4, chance: 0.5 },
+      { itemId: 'star_dust', min: 1, max: 2, chance: 0.22 },
+      { itemId: 'star_core', min: 1, max: 2, chance: 0.18 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_bow', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_jade', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_boots', min: 1, max: 1, chance: 0.18 }
     ],
     element: 'water',
     combatClass: 'ranged'
@@ -518,8 +743,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 120,
     stoneMax: 190,
     drops: [
-      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.22 },
-      { itemId: 'star_dust', min: 1, max: 1, chance: 0.2 }
+      { itemId: 'rune_stone', min: 2, max: 3, chance: 0.3 },
+      { itemId: 'star_dust', min: 1, max: 2, chance: 0.26 },
+      { itemId: 'star_core', min: 1, max: 2, chance: 0.26 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_armor', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_talisman', min: 1, max: 1, chance: 0.2 }
     ],
     element: 'water',
     combatClass: 'melee'
@@ -541,9 +772,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     isBoss: true,
     bossMechanic: 'frost_prison',
     drops: [
-      { itemId: 'frost_marrow', min: 1, max: 2, chance: 0.85 },
-      { itemId: 'star_dust', min: 1, max: 2, chance: 0.6 },
-      { itemId: 'guardian_shard', min: 1, max: 1, chance: 0.25 }
+      { itemId: 'frost_marrow', min: 1, max: 2, chance: 0.95 },
+      { itemId: 'star_dust', min: 2, max: 3, chance: 0.8 },
+      { itemId: 'star_core', min: 2, max: 4, chance: 0.8 },
+      { itemId: 'guardian_shard', min: 1, max: 2, chance: 0.35 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_bow', min: 1, max: 1, chance: 1 },
+      { itemId: 'amethyst_shield', min: 1, max: 1, chance: 0.7 }
     ],
     element: 'water',
     combatClass: 'magic'
@@ -565,8 +801,15 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 90,
     stoneMax: 150,
     drops: [
-      { itemId: 'amethyst_shard', min: 2, max: 3, chance: 0.35 },
-      { itemId: 'star_dust', min: 1, max: 1, chance: 0.14 }
+      { itemId: 'amethyst_shard', min: 2, max: 3, chance: 0.45 },
+      { itemId: 'amethyst_ore', min: 2, max: 4, chance: 0.45 },
+      { itemId: 'star_dust', min: 1, max: 1, chance: 0.16 },
+      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.16 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_talisman', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'iron_bow', min: 1, max: 1, chance: 0.18 },
+      { itemId: 'amethyst_helmet', min: 1, max: 1, chance: 0.16 }
     ],
     element: 'metal',
     combatClass: 'magic'
@@ -586,8 +829,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 110,
     stoneMax: 175,
     drops: [
-      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.18 },
-      { itemId: 'star_dust', min: 1, max: 1, chance: 0.16 }
+      { itemId: 'rune_stone', min: 1, max: 3, chance: 0.24 },
+      { itemId: 'star_dust', min: 1, max: 2, chance: 0.2 },
+      { itemId: 'star_core', min: 1, max: 2, chance: 0.18 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_armor', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_boots', min: 1, max: 1, chance: 0.18 }
     ],
     element: 'metal',
     combatClass: 'ranged'
@@ -607,8 +856,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 130,
     stoneMax: 200,
     drops: [
-      { itemId: 'amethyst_shard', min: 2, max: 4, chance: 0.4 },
-      { itemId: 'star_dust', min: 1, max: 2, chance: 0.2 }
+      { itemId: 'amethyst_shard', min: 2, max: 4, chance: 0.5 },
+      { itemId: 'star_dust', min: 1, max: 2, chance: 0.24 },
+      { itemId: 'star_core', min: 1, max: 2, chance: 0.22 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_shield', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_jade', min: 1, max: 1, chance: 0.2 }
     ],
     element: 'metal',
     combatClass: 'melee'
@@ -628,8 +883,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     stoneMin: 150,
     stoneMax: 230,
     drops: [
-      { itemId: 'rune_stone', min: 2, max: 2, chance: 0.25 },
-      { itemId: 'star_dust', min: 1, max: 2, chance: 0.24 }
+      { itemId: 'rune_stone', min: 2, max: 4, chance: 0.32 },
+      { itemId: 'star_dust', min: 2, max: 3, chance: 0.3 },
+      { itemId: 'star_core', min: 2, max: 3, chance: 0.28 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_sword', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_armor', min: 1, max: 1, chance: 0.2 },
+      { itemId: 'amethyst_talisman', min: 1, max: 1, chance: 0.2 }
     ],
     element: 'metal',
     combatClass: 'melee'
@@ -651,9 +912,14 @@ export const MONSTERS: Record<string, MonsterDef> = {
     isBoss: true,
     bossMechanic: 'star_shield',
     drops: [
-      { itemId: 'astral_meteor', min: 1, max: 2, chance: 0.85 },
-      { itemId: 'star_dust', min: 2, max: 3, chance: 0.7 },
-      { itemId: 'guardian_shard', min: 1, max: 1, chance: 0.3 }
+      { itemId: 'astral_meteor', min: 1, max: 2, chance: 0.95 },
+      { itemId: 'star_dust', min: 2, max: 4, chance: 0.85 },
+      { itemId: 'star_core', min: 2, max: 4, chance: 0.85 },
+      { itemId: 'guardian_shard', min: 1, max: 2, chance: 0.4 }
+    ],
+    gearDrops: [
+      { itemId: 'amethyst_talisman', min: 1, max: 1, chance: 1 },
+      { itemId: 'ex_chaos_sword', min: 1, max: 1, chance: 0.6 }
     ],
     element: 'metal',
     combatClass: 'magic'
@@ -837,6 +1103,24 @@ export function getTribulationMonsterDef(layer: number, waveIndex: number): Mons
   const classes: CombatClass[] = ['melee', 'ranged', 'magic']
   const element = elements[(wave + l) % elements.length]
   const combatClass = classes[(wave + safeLayer) % classes.length]
+  const gearPool = [
+    'amethyst_sword',
+    'amethyst_armor',
+    'amethyst_shield',
+    'amethyst_bow',
+    'amethyst_talisman',
+    'amethyst_helmet',
+    'amethyst_boots',
+    'amethyst_jade'
+  ]
+  const primaryGear = gearPool[(wave + l) % gearPool.length]
+  const secondaryGear = gearPool[(wave + l + 3) % gearPool.length]
+  const gearDrops: DropEntry[] = isBoss
+    ? [
+        { itemId: primaryGear, min: 1, max: 1, chance: 1 },
+        { itemId: secondaryGear, min: 1, max: 1, chance: 0.7 }
+      ]
+    : [{ itemId: primaryGear, min: 1, max: 1, chance: 0.45 }]
   return {
     id: `chaos_l${safeLayer}_w${wave}`,
     name: isBoss ? `大秘境·第${safeLayer}层 首领` : `大秘境·第${safeLayer}层 怪物 ${wave + 1}`,
@@ -854,9 +1138,13 @@ export function getTribulationMonsterDef(layer: number, waveIndex: number): Mons
     isBoss,
     bossMechanic: isBoss ? 'star_shield' : undefined,
     drops: [
-      { itemId: 'star_dust', min: 1, max: 1 + Math.min(2, Math.floor(safeLayer / 10)), chance: 0.18 },
-      { itemId: 'amethyst_shard', min: 1, max: 2, chance: 0.25 }
+      { itemId: 'star_dust', min: 1, max: 1 + Math.min(2, Math.floor(safeLayer / 10)), chance: 0.24 },
+      { itemId: 'amethyst_shard', min: 1, max: 2, chance: 0.3 },
+      { itemId: 'star_core', min: 1, max: 2, chance: 0.2 },
+      { itemId: 'rune_stone', min: 1, max: 2, chance: 0.2 },
+      { itemId: 'spirit_gem', min: 1, max: 1, chance: 0.16 }
     ],
+    gearDrops,
     element,
     combatClass
   }

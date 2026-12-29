@@ -652,7 +652,7 @@ export const QUALITY_TIERS: Record<QualityTier, QualityMeta> = {
   }
 }
 
-const QUALITY_ORDER: QualityTier[] = ['common', 'spirit', 'treasure', 'immortal']
+export const QUALITY_ORDER: readonly QualityTier[] = ['common', 'spirit', 'treasure', 'immortal']
 const VARIANT_SEP = '__'
 
 export function parseItemVariant(itemKey: string): { baseId: string; quality: QualityTier } {
@@ -708,6 +708,31 @@ export function getItemDisplayName(itemKey: string, ops: boolean): string {
   if (quality === 'common') return name
   const meta = QUALITY_TIERS[quality]
   return ops ? `${name}[${meta.opsLabel}]` : `${name}·${meta.label}`
+}
+
+/**
+ * Combat / drop log friendly prefix tag, e.g. `[精良]精铁剑` / `[t1]wpn_iron`.
+ */
+export function getGearDropDisplayName(
+  baseId: string,
+  quality: QualityTier,
+  ops: boolean
+): string {
+  const base = ITEMS[baseId]
+  if (!base) return baseId
+  const meta = QUALITY_TIERS[quality]
+  return ops ? `[${meta.opsLabel}]${base.opsName}` : `[${meta.label}]${base.name}`
+}
+
+export type GearMetalTier = 'bronze' | 'iron' | 'amethyst'
+
+export function getGearMetalTier(defId: string): GearMetalTier {
+  if (defId.startsWith('bronze_')) return 'bronze'
+  if (defId.startsWith('amethyst_') || defId.startsWith('star_') || defId.startsWith('ex_')) {
+    return 'amethyst'
+  }
+  if (defId.startsWith('iron_') || defId === 'thunder_talisman') return 'iron'
+  return 'bronze'
 }
 
 /**

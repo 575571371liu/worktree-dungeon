@@ -19,15 +19,21 @@ import type {
   PlayerState
 } from '../protocol'
 import {
+  autoBuildGrid,
+  equipBestGear,
+  equipSlotGear,
   equipArmoryItem,
   findTemperFodder,
   getCoreWeaponItemKey,
+  reforgeGearVariant,
   salvageArmoryGear,
   setCoreWeapon,
   setGridSlot,
   switchPreset,
   temperGear,
+  temperGearWithMaterials,
   upgradeGearSkill,
+  upgradeGearQuality,
   type ArmoryOpResult
 } from './armory'
 import { ascendPlayer } from './ascension'
@@ -68,7 +74,8 @@ export function createInitialPlayerState(now: number): PlayerState {
       autoEatThreshold: 0.4,
       autoEatTarget: 0.6,
       uiMode: 'work',
-      waitForChain: false
+      waitForChain: false,
+      autoSalvageTier: 'off'
     },
     skills: {
       mining: { xp: 0, poolXp: 0 },
@@ -151,6 +158,9 @@ export function createInitialCombatState(): CombatState {
     guardianCharge: 0,
     guardianSummons: 0,
     shieldHp: 0,
+    playerChillMs: 0,
+    bossBurnMs: 0,
+    bossBurnDps: 0,
     tribulationLayer: 1,
     tribulationAffixes: []
   }
@@ -611,9 +621,24 @@ export function applyGameAction(
     }
     case 'armory.temper': {
       if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
+      if (action.useMaterials) {
+        return finishArmoryOp(temperGearWithMaterials(armory, player, action.targetUid))
+      }
       const fodderUid = action.fodderUid ?? findTemperFodder(armory, action.targetUid)?.uid
-      if (!fodderUid) return armoryFail('缺少同名叠星素材', 'no same-name fodder available')
+      if (!fodderUid) {
+        return finishArmoryOp(temperGearWithMaterials(armory, player, action.targetUid))
+      }
       return finishArmoryOp(temperGear(armory, action.targetUid, fodderUid))
+    }
+    case 'armory.upgradeQuality': {
+      if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
+      return finishArmoryOp(upgradeGearQuality(armory, player, action.uid))
+    }
+    case 'armory.reforgeVariant': {
+      if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
+      return finishArmoryOp(
+        reforgeGearVariant(armory, player, action.uid, action.auxItemId ?? null)
+      )
     }
     case 'armory.upgradeSkill': {
       if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
@@ -629,6 +654,18 @@ export function applyGameAction(
     case 'armory.wear': {
       if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
       return finishArmoryOp(equipArmoryItem(player, armory, action.uid))
+    }
+    case 'armory.equipBest': {
+      if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
+      return finishArmoryOp(equipBestGear(armory, player))
+    }
+    case 'armory.equipSlot': {
+      if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
+      return finishArmoryOp(equipSlotGear(armory, player, action.slot, action.uid))
+    }
+    case 'armory.autoBuildGrid': {
+      if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
+      return finishArmoryOp(autoBuildGrid(armory, action.strategy))
     }
     case 'nurture.advance': {
       if (!armory) return armoryFail('武器库未初始化', 'armory unavailable')
@@ -659,7 +696,13 @@ export function applyGameAction(
         waitForChain:
           typeof action.patch.waitForChain === 'boolean'
             ? action.patch.waitForChain
-            : player.settings.waitForChain
+            : player.settings.waitForChain,
+        autoSalvageTier:
+          action.patch.autoSalvageTier === 'off' ||
+          action.patch.autoSalvageTier === 'common' ||
+          action.patch.autoSalvageTier === 'spirit'
+            ? action.patch.autoSalvageTier
+            : player.settings.autoSalvageTier ?? 'off'
       }
       return res
     }

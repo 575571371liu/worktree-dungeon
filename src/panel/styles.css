@@ -243,6 +243,133 @@ select.seed-select.aux-select {
   width: 100%;
 }
 
+select.equip-select,
+select.forge-select {
+  appearance: auto;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  padding: 1px 3px;
+  font-size: 10px;
+  font-family: inherit;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.forge-workshop-body {
+  gap: 4px;
+}
+
+.forge-op-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+  min-width: 0;
+}
+
+.forge-op-row:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.forge-op-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.forge-op-title {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cost-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cost-chip {
+  display: inline-block;
+  border: 1px solid var(--border);
+  padding: 0 3px;
+  font-size: 9px;
+  line-height: 1.4;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+.cost-chip.ok {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+}
+
+.cost-chip.bad {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--border));
+}
+
+.forge-reforge-controls {
+  flex-shrink: 1;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.forge-reforge-controls select.aux-select {
+  max-width: 132px;
+  min-width: 0;
+}
+
+.boss-readiness {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-top: 1px dashed var(--border);
+  padding-top: 4px;
+  font-size: 10px;
+  min-width: 0;
+}
+
+.boss-readiness-line {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.boss-readiness-line.ok {
+  color: var(--success);
+}
+
+.boss-readiness-line.warn {
+  color: var(--warning);
+}
+
+.boss-readiness-line.bad {
+  color: var(--danger);
+}
+
+.boss-readiness-hint {
+  font-size: 9px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.offline-report-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 table.grid td .inline-group {
   gap: 3px;
 }

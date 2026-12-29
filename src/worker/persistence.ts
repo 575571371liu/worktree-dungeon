@@ -114,7 +114,11 @@ export function migratePlayer(raw: Record<string, unknown>, now: number): Player
       waitForChain:
         typeof settingsRaw.waitForChain === 'boolean'
           ? settingsRaw.waitForChain
-          : base.settings.waitForChain
+          : base.settings.waitForChain,
+      autoSalvageTier:
+        settingsRaw.autoSalvageTier === 'common' || settingsRaw.autoSalvageTier === 'spirit'
+          ? settingsRaw.autoSalvageTier
+          : 'off'
     },
     skills: {
       mining: migrateSkillState(skillsRaw.mining, base.skills.mining),
@@ -207,6 +211,9 @@ export function migrateCombat(raw: Record<string, unknown>): CombatState {
     guardianCharge: Math.floor(finiteNonNegative(raw.guardianCharge, base.guardianCharge)),
     guardianSummons: Math.floor(finiteNonNegative(raw.guardianSummons, base.guardianSummons)),
     shieldHp: finiteNonNegative(raw.shieldHp, base.shieldHp),
+    playerChillMs: finiteNonNegative(raw.playerChillMs, base.playerChillMs),
+    bossBurnMs: finiteNonNegative(raw.bossBurnMs, base.bossBurnMs),
+    bossBurnDps: finiteNonNegative(raw.bossBurnDps, base.bossBurnDps),
     tribulationLayer: Math.max(
       1,
       Math.floor(finiteNonNegative(raw.tribulationLayer, base.tribulationLayer))
@@ -638,6 +645,19 @@ function validatePlayerShard(
     if (settings.uiMode !== 'work' && settings.uiMode !== 'leisure') {
       pushIssue(issues, 'player.settings.uiMode', '界面模式非法', 'invalid uiMode')
     }
+    if (
+      settings.autoSalvageTier !== undefined &&
+      settings.autoSalvageTier !== 'off' &&
+      settings.autoSalvageTier !== 'common' &&
+      settings.autoSalvageTier !== 'spirit'
+    ) {
+      pushIssue(
+        issues,
+        'player.settings.autoSalvageTier',
+        '自动分解档位非法',
+        'invalid autoSalvageTier'
+      )
+    }
     for (const key of ['autoEatThreshold', 'autoEatTarget'] as const) {
       if (
         typeof settings[key] !== 'number' ||
@@ -778,6 +798,12 @@ function validatePlayerShard(
         'masteryXpGained',
         'farmProgressGained',
         'farmReadyCount',
+        'combatKills',
+        'dungeonClears',
+        'combatXpGained',
+        'stonesGained',
+        'gearFound',
+        'gearAutoSalvaged',
         'at'
       ] as const) {
         checkFiniteNonNegative(issues, `player.lastOfflineReport.${key}`, report[key], false)
@@ -789,6 +815,31 @@ function validatePlayerShard(
           !(ACTIVE_SKILL_KEYS as readonly string[]).includes(report.skillId))
       ) {
         pushIssue(issues, 'player.lastOfflineReport.skillId', '未知技能引用', 'unknown skill reference')
+      }
+      if (
+        report.combatAreaId !== undefined &&
+        report.combatAreaId !== null &&
+        (typeof report.combatAreaId !== 'string' || !AREA_BY_ID[report.combatAreaId])
+      ) {
+        pushIssue(
+          issues,
+          'player.lastOfflineReport.combatAreaId',
+          '未知离线战斗区域引用',
+          'unknown offline combat suite reference'
+        )
+      }
+      if (
+        report.combatStoppedReason !== undefined &&
+        report.combatStoppedReason !== null &&
+        report.combatStoppedReason !== 'low_power' &&
+        report.combatStoppedReason !== 'out_of_food'
+      ) {
+        pushIssue(
+          issues,
+          'player.lastOfflineReport.combatStoppedReason',
+          '离线战斗停止原因非法',
+          'invalid offline combat stop reason'
+        )
       }
     }
   }
@@ -838,6 +889,9 @@ function validateCombatShard(
     'guardianCharge',
     'guardianSummons',
     'shieldHp',
+    'playerChillMs',
+    'bossBurnMs',
+    'bossBurnDps',
     'tribulationLayer'
   ] as const) {
     checkFiniteNonNegative(issues, `combat.${key}`, raw[key], false)
@@ -1392,6 +1446,13 @@ function needsPlayerMigration(raw: Record<string, unknown>): boolean {
   if (!isPlainObject(raw.codex) || !Array.isArray(raw.techniques)) return true
   const settings = isPlainObject(raw.settings) ? raw.settings : null
   if (!settings || typeof settings.waitForChain !== 'boolean') return true
+  if (
+    settings.autoSalvageTier !== 'off' &&
+    settings.autoSalvageTier !== 'common' &&
+    settings.autoSalvageTier !== 'spirit'
+  ) {
+    return true
+  }
   if (typeof raw.tribulationBestLayer !== 'number' || typeof raw.tribulationLayer !== 'number') {
     return true
   }

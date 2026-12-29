@@ -15,6 +15,9 @@ import {
   FARM_GOLEM_COST,
   fmt,
   fmtTime,
+  FORGE_QUALITY_COSTS,
+  FORGE_TEMPER_COSTS,
+  BOSS_READINESS,
   GRID_MAX_STAR,
   GRID_ZONES,
   BURST,
@@ -28,6 +31,7 @@ import {
   KIN_MAX_RECRUITS,
   KIN_PATHS,
   KIN_RECRUIT_COST,
+  KIN_ROLE_LIST,
   KIN_ROLES,
   M3_AREAS,
   NURTURE_ELEMENT_UNLOCK_STAGE,
@@ -44,6 +48,7 @@ import {
   itemLabel,
   levelFromXp,
   POOL_CAPS,
+  QUALITIES,
   recipeById,
   RECIPES,
   starLabel,
@@ -60,6 +65,8 @@ let activeSkillTab = 'mining' // mining | smithing | alchemy | woodcutting | fis
 let activeCombatSub = 'runtime' // runtime | pipeline
 let selectedSeeds = {} // plotIndex -> cropId
 let selectedAux = '' // smithing aux variant itemId
+let selectedForgeUid = ''
+let selectedForgeAux = ''
 let toastTimer = null
 let toastText = ''
 let pingTimer = null
@@ -359,15 +366,196 @@ function xpProgressInfo(xp) {
   return { lv, pct, toNext: Math.max(0, nextBase - safeXp), maxed: false }
 }
 
-function formatGearStatSummary(itemId, ops) {
-  const def = itemDefOf(itemId)
-  if (!def) return ''
+const QUALITY_ORDER_PANEL = ['common', 'spirit', 'treasure', 'immortal']
+
+function gearStatsOf(defId, quality = 'common') {
+  const def = itemDefOf(defId)
+  if (!def) return null
+  const q = QUALITIES[quality] || { mult: 1, dr: 0 }
+  const mult = Number(q.mult || 1)
+  const drBonus = Number(q.dr || 0) * 100
+  return {
+    atk: def.atk ? Math.round(def.atk * mult) : 0,
+    str: def.str ? Math.round(def.str * mult) : 0,
+    def: def.def ? Math.round(def.def * mult) : 0,
+    dr: def.dr ? Math.round((def.dr + drBonus) * 10) / 10 : 0
+  }
+}
+
+function formatGearStatSummary(itemId, ops, qualityOverride) {
+  const parsed = parseItemKeyLocal(itemId)
+  const quality = qualityOverride || parsed.quality
+  const stats = gearStatsOf(parsed.baseId, quality)
+  if (!stats) return ''
   const parts = []
-  if (def.atk) parts.push(`${ops ? 'atk' : '攻'}+${def.atk}`)
-  if (def.str) parts.push(`${ops ? 'str' : '力'}+${def.str}`)
-  if (def.def) parts.push(`${ops ? 'def' : '防'}+${def.def}`)
-  if (def.dr) parts.push(`${ops ? 'dr' : '减伤'}+${def.dr}%`)
+  if (stats.atk) parts.push(`${ops ? 'atk' : '攻'}+${stats.atk}`)
+  if (stats.str) parts.push(`${ops ? 'str' : '力'}+${stats.str}`)
+  if (stats.def) parts.push(`${ops ? 'def' : '防'}+${stats.def}`)
+  if (stats.dr) parts.push(`${ops ? 'dr' : '减伤'}+${stats.dr}%`)
   return parts.join(' ')
+}
+
+function parseItemKeyLocal(itemKey) {
+  const idx = String(itemKey || '').indexOf('__')
+  if (idx < 0) return { baseId: itemKey, quality: 'common' }
+  const baseId = itemKey.slice(0, idx)
+  const suffix = itemKey.slice(idx + 2)
+  if (QUALITY_ORDER_PANEL.includes(suffix) && suffix !== 'common') {
+    return { baseId, quality: suffix }
+  }
+  return { baseId: itemKey, quality: 'common' }
+}
+
+function autoSalvageLabel(ops, tier) {
+  const key = tier || 'off'
+  if (ops) {
+    if (key === 'common') return 'auto_slv: t0'
+    if (key === 'spirit') return 'auto_slv: <=t1'
+    return 'auto_slv: off'
+  }
+  if (key === 'common') return '自动分解: 普通'
+  if (key === 'spirit') return '自动分解: 精良及以下'
+  return '自动分解: 关'
+}
+
+function nextAutoSalvageTier(tier) {
+  if (tier === 'off') return 'common'
+  if (tier === 'common') return 'spirit'
+  return 'off'
+}
+
+function autoSalvageButtonHtml(ops) {
+  const tier = state?.player?.settings?.autoSalvageTier || 'off'
+  return `<button data-act="cycle-auto-salvage" class="${tier === 'off' ? '' : 'active'}" title="${t(
+    '点击切换：关 → 普通 → 精良及以下',
+    'click to cycle: off -> t0 -> <=t1'
+  )}">${autoSalvageLabel(ops, tier)}</button>`
+}
+
+function forgeMetalOf(defId) {
+  const def = itemDefOf(defId)
+  if (def?.metal) return def.metal
+  if (def?.gz && def.gz !== 'normal') return 'amethyst'
+  if (String(defId).startsWith('bronze_')) return 'bronze'
+  if (String(defId).startsWith('amethyst_') || String(defId).startsWith('ex_')) return 'amethyst'
+  if (String(defId).startsWith('iron_') || defId === 'thunder_talisman') return 'iron'
+  return 'bronze'
+}
+
+function forgeQualityCostOf(item) {
+  if (!item) return null
+  const idx = QUALITY_ORDER_PANEL.indexOf(item.quality)
+  if (idx < 0 || idx >= QUALITY_ORDER_PANEL.length - 1) return null
+  const nextQuality = QUALITY_ORDER_PANEL[idx + 1]
+  const metal = forgeMetalOf(item.defId)
+  const cost = (FORGE_QUALITY_COSTS[metal] || {})[nextQuality]
+  return cost ? { ...cost, nextQuality } : null
+}
+
+function forgeTemperCostOf(item) {
+  if (!item) return null
+  const metal = forgeMetalOf(item.defId)
+  const list = FORGE_TEMPER_COSTS[metal] || []
+  return list[item.star] || null
+}
+
+function costParts(cost, ops) {
+  if (!cost) return []
+  const parts = Object.entries(cost.materials || {}).map(([id, need]) => {
+    const have = Number(state?.player?.inventory?.[id] || 0)
+    return {
+      id,
+      label: itemLabel(id, ops),
+      have,
+      need,
+      ok: have >= need,
+      missing: Math.max(0, need - have)
+    }
+  })
+  if (cost.gold) {
+    const have = Number(state?.player?.spiritStones || 0)
+    parts.push({
+      id: '__gold',
+      label: ops ? 'credits' : '金币',
+      have,
+      need: cost.gold,
+      ok: have >= cost.gold,
+      missing: Math.max(0, cost.gold - have)
+    })
+  }
+  return parts
+}
+
+function costHtml(cost, ops) {
+  const parts = costParts(cost, ops)
+  if (parts.length === 0) return ''
+  return parts
+    .map((p) => {
+      if (p.ok) return `<span class="cost-chip ok">${esc(p.label)} ${fmt(p.have)}/${fmt(p.need)}</span>`
+      const gap = ops ? `need +${fmt(p.missing)}` : `缺${fmt(p.missing)}`
+      return `<span class="cost-chip bad">${esc(p.label)} ${fmt(p.have)}/${fmt(p.need)} (${gap})</span>`
+    })
+    .join('')
+}
+
+function canAffordCost(cost) {
+  if (!cost) return false
+  return costParts(cost, false).every((p) => p.ok)
+}
+
+function currentEquippedArmoryUid(slot) {
+  const { player, armory } = state
+  const items = armory?.items || []
+  if (slot === 'weapon') {
+    const preset = activePresetOf(armory)
+    return preset?.coreWeaponUid || ''
+  }
+  const currentKey = player.equipment?.[slot] || null
+  if (!currentKey) return ''
+  const match = items.find(
+    (it) =>
+      itemDefOf(it.defId)?.slot === slot &&
+      itemKeyOfArmory(it) === currentKey
+  )
+  return match ? match.uid : ''
+}
+
+function itemKeyOfArmory(it) {
+  return it.quality === 'common' ? it.defId : `${it.defId}__${it.quality}`
+}
+
+function armoryItemTaggedLabel(it, ops) {
+  if (!it) return ''
+  const q = QUALITIES[it.quality] || { label: it.quality, ops: it.quality }
+  const base = armoryItemLabel({ ...it, quality: 'common' }, ops)
+  return ops ? `[${q.ops}]${base}` : `[${q.label}]${base}`
+}
+
+function renderEquipSlotSelect(slot, ops) {
+  const { armory } = state
+  const items = (armory?.items || []).filter((it) => itemDefOf(it.defId)?.slot === slot)
+  const currentUid = currentEquippedArmoryUid(slot)
+  const sorted = items.slice().sort((a, b) => {
+    const qa = QUALITY_ORDER_PANEL.indexOf(a.quality)
+    const qb = QUALITY_ORDER_PANEL.indexOf(b.quality)
+    if (qb !== qa) return qb - qa
+    return (b.star || 0) - (a.star || 0)
+  })
+  return `
+    <select class="equip-select" data-equip-slot="${slot}">
+      <option value="" ${currentUid === '' ? 'selected' : ''}>${t('未装备', 'empty')}</option>
+      ${sorted
+        .map((it) => {
+          const stats = formatGearStatSummary(it.defId, ops, it.quality)
+          const star = starLabel(it.star)
+          const label = `${armoryItemTaggedLabel(it, ops)}${star ? ` ${star}` : ''}${
+            stats ? ` · ${stats}` : ''
+          }`
+          return `<option value="${esc(it.uid)}" ${currentUid === it.uid ? 'selected' : ''}>${esc(label)}</option>`
+        })
+        .join('')}
+    </select>
+  `
 }
 
 function renderHeroTab() {
@@ -442,11 +630,23 @@ function renderHeroTab() {
       if (slot === 'weapon' && coreItem) {
         const stage = Number(coreItem.nurtureStage || 0)
         const stageTag = stage > 0 ? ` ${ops ? `M${stage}` : `精${stage}`}` : ''
-        display = `${armoryItemLabel(coreItem, ops)} ${starLabel(coreItem.star)}${stageTag}`
-        statSummary = formatGearStatSummary(coreItem.defId, ops)
+        display = `${armoryItemTaggedLabel(coreItem, ops)} ${starLabel(coreItem.star)}${stageTag}`
+        statSummary = formatGearStatSummary(coreItem.defId, ops, coreItem.quality)
       } else if (itemId) {
-        display = itemLabel(itemId, ops)
-        statSummary = formatGearStatSummary(itemId, ops)
+        const parsed = parseItemKeyLocal(itemId)
+        const match = (armory?.items || []).find(
+          (it) =>
+            it.defId === parsed.baseId &&
+            it.quality === parsed.quality &&
+            itemDefOf(it.defId)?.slot === slot
+        )
+        if (match) {
+          display = `${armoryItemTaggedLabel(match, ops)} ${starLabel(match.star)}`
+          statSummary = formatGearStatSummary(match.defId, ops, match.quality)
+        } else {
+          display = itemLabel(itemId, ops)
+          statSummary = formatGearStatSummary(itemId, ops)
+        }
       }
       const hasGear = Boolean(display)
       return `
@@ -455,6 +655,7 @@ function renderHeroTab() {
           <td>
             <div>${hasGear ? esc(display) : `<span class="muted">${t('未装备', 'empty')}</span>`}</div>
             ${statSummary ? `<div class="muted num" style="font-size:9px">${esc(statSummary)}</div>` : ''}
+            ${renderEquipSlotSelect(slot, ops)}
           </td>
           <td class="r" style="width:46px">
             ${hasGear ? `<button data-act="unequip" data-slot="${slot}">${t('卸下', 'rm')}</button>` : ''}
@@ -599,6 +800,8 @@ function renderHeroTab() {
       <div class="section-head">
         <span>${ops ? 'EQUIPPED GEAR & PARTY' : '当前装备与配置'}</span>
         <div class="inline-group">
+          <button class="primary" data-act="armory-equip-best">${ops ? '[auto_best]' : '[一键最强]'}</button>
+          ${autoSalvageButtonHtml(ops)}
           <button data-act="jump-pipeline">${t('武器盘', 'pipeline')}</button>
           <button data-act="jump-camp">${t('背包', 'bag')}</button>
         </div>
@@ -655,6 +858,148 @@ function renderMasteryAllocButton(skill, targetId, ops) {
   const nextCost = mLv < 99 ? Math.max(0, (XP_TABLE[mLv + 1] || Infinity) - masteryXp) : Infinity
   const canAlloc = mLv < 99 && Number.isFinite(nextCost) && poolXp >= nextCost
   return `<button data-act="alloc-mastery" data-skill="${skill}" data-target="${esc(targetId)}" ${canAlloc ? '' : 'disabled'}>${t('注入+1级', 'alloc +1')}</button>`
+}
+
+function renderForgeWorkshop(ops) {
+  const { player, armory } = state
+  const items = armory?.items || []
+  const preset = activePresetOf(armory)
+  const gridUids = preset?.gridUids || []
+  if (!selectedForgeUid || !items.some((it) => it.uid === selectedForgeUid)) {
+    selectedForgeUid = preset?.coreWeaponUid || items[0]?.uid || ''
+  }
+  if (selectedForgeAux && !AUX_VARIANTS.some((v) => v.itemId === selectedForgeAux)) {
+    selectedForgeAux = ''
+  }
+  const item = items.find((it) => it.uid === selectedForgeUid) || null
+  const qualityCost = item ? forgeQualityCostOf(item) : null
+  const temperCost = item ? forgeTemperCostOf(item) : null
+  const isEx = item ? gridZoneOf(item) === 'ex' : false
+  const qualityLabel = (q) => (ops ? QUALITIES[q]?.ops || q : QUALITIES[q]?.label || q)
+  const nextQualityLabel = qualityCost ? qualityLabel(qualityCost.nextQuality) : ''
+  const canUpgrade = Boolean(item && qualityCost && canAffordCost(qualityCost))
+  const canTemper = Boolean(
+    item && temperCost && item.star < GRID_MAX_STAR && canAffordCost(temperCost)
+  )
+  const runeQty = Number(player.inventory.rune_stone || 0)
+  const auxOk = selectedForgeAux === '' || Number(player.inventory[selectedForgeAux] || 0) >= 1
+  const canReforge = Boolean(item && !isEx && runeQty >= 2 && auxOk)
+  const slot = item ? itemDefOf(item.defId)?.slot : ''
+  const isCore = Boolean(item && preset?.coreWeaponUid === item.uid)
+  const inGrid = Boolean(item && gridUids.includes(item.uid))
+  const hasEmptyGrid = gridUids.some((u) => !u)
+
+  const selectOptions = items
+    .map((it) => {
+      const stage = Number(it.nurtureStage || 0)
+      const parts = [
+        armoryItemTaggedLabel(it, ops),
+        `${Math.max(0, Math.floor(Number(it.star) || 0))}★`,
+        gridSkillLabel(it, ops),
+        `Lv${it.skillLv}`
+      ]
+      if (stage > 0) parts.push(ops ? `refine${stage}` : `精炼${stage}`)
+      return `<option value="${esc(it.uid)}" ${it.uid === selectedForgeUid ? 'selected' : ''}>${esc(parts.join(' · '))}</option>`
+    })
+    .join('')
+
+  const itemSummary = item
+    ? (() => {
+        const stage = Number(item.nurtureStage || 0)
+        const bits = [
+          armoryItemTaggedLabel(item, ops),
+          `${Math.max(0, Math.floor(Number(item.star) || 0))}★`,
+          `${gridSkillLabel(item, ops)} Lv${item.skillLv}`,
+          ops ? `refine ${stage}/${NURTURE_MAX_STAGE}` : `精炼 ${stage}/${NURTURE_MAX_STAGE}`
+        ]
+        return bits.join(' · ')
+      })()
+    : ''
+
+  const shortcutButtons = item
+    ? `
+      <button data-act="forge-set-core" data-uid="${esc(item.uid)}" ${slot === 'weapon' && !isCore ? '' : 'disabled'}>${t('主武', 'main')}</button>
+      <button data-act="forge-add-grid" data-uid="${esc(item.uid)}" ${!isCore && !inGrid && hasEmptyGrid ? '' : 'disabled'}>${t('入盘', 'slot')}</button>
+    `
+    : ''
+
+  const auxOptions = AUX_VARIANTS.map((v) => {
+    const qty = player.inventory[v.itemId] || 0
+    const name = ops ? v.itemOps : v.itemName
+    const effect = ops ? v.skillOps : v.skillZh
+    return `<option value="${esc(v.itemId)}" ${selectedForgeAux === v.itemId ? 'selected' : ''}>${esc(name)}→${esc(effect)} (${qty})</option>`
+  }).join('')
+
+  const body = item
+    ? `
+      <div class="muted num" style="font-size:10px">${esc(itemSummary)}</div>
+      <select class="seed-select forge-select" data-forge-select>
+        ${selectOptions}
+      </select>
+      <div class="forge-op-row">
+        <div class="forge-op-info">
+          <span class="forge-op-title">${t('升品', 'rarity_up')}</span>
+          ${
+            qualityCost
+              ? `<span class="muted num">${t(`下一品质：${nextQualityLabel}`, `next: ${nextQualityLabel}`)}</span>
+                 <div class="cost-line">${costHtml(qualityCost, ops)}</div>`
+              : `<span class="muted">${t('已达最高品质', 'max rarity')}</span>`
+          }
+        </div>
+        <button class="primary" data-act="forge-upgrade-quality" data-uid="${esc(item.uid)}" ${canUpgrade ? '' : 'disabled'}>
+          ${t('升品', 'rarity_up')}${qualityCost ? ` → ${esc(nextQualityLabel)}` : ''}
+        </button>
+      </div>
+      <div class="forge-op-row">
+        <div class="forge-op-info">
+          <span class="forge-op-title">${t('材料突破', 'patch_mats')}</span>
+          <span class="muted num">${Math.max(0, Math.floor(Number(item.star) || 0))}${t('星', '★')}</span>
+          ${
+            temperCost
+              ? `<div class="cost-line">${costHtml(temperCost, ops)}</div>`
+              : `<span class="muted">${t('已满星', 'max star')}</span>`
+          }
+        </div>
+        <button class="primary" data-act="forge-temper-material" data-uid="${esc(item.uid)}" ${canTemper ? '' : 'disabled'}>
+          ${t('材料突破', 'patch_mats')}
+        </button>
+      </div>
+      <div class="forge-op-row">
+        <div class="forge-op-info">
+          <span class="forge-op-title">${t('重铸盘技', 'reforge_hook')}</span>
+          ${
+            isEx
+              ? `<span class="bad">${t('异阵/遗物专属盘技不可重铸', 'ext stage_hook is fixed')}</span>`
+              : `<div class="cost-line"><span class="cost-chip ${runeQty >= 2 ? 'ok' : 'bad'}">${esc(itemLabel('rune_stone', ops))} ${fmt(runeQty)}/2</span></div>`
+          }
+        </div>
+        <div class="inline-group forge-reforge-controls">
+          <select class="seed-select aux-select" data-forge-aux-select ${isEx ? 'disabled' : ''}>
+            <option value="" ${selectedForgeAux === '' ? 'selected' : ''}>${t('默认盘技', 'default stage_hook')}</option>
+            ${auxOptions}
+          </select>
+          <button class="primary" data-act="forge-reforge" data-uid="${esc(item.uid)}" ${canReforge ? '' : 'disabled'}>
+            ${t('重铸盘技', 'reforge_hook')}
+          </button>
+        </div>
+      </div>
+    `
+    : `<div class="muted">${t('武器库为空，先去战斗刷宝或锻造装备', 'armory empty; farm loot or forge first')}</div>`
+
+  return `
+    <div class="section forge-workshop">
+      <div class="section-head">
+        <span>${t('锻造工坊', 'forge_workshop')}</span>
+        <div class="inline-group">
+          ${shortcutButtons}
+          <span class="num muted">${t('符文石', 'stage_token')} ${fmt(runeQty)}</span>
+        </div>
+      </div>
+      <div class="section-body forge-workshop-body">
+        ${body}
+      </div>
+    </div>
+  `
 }
 
 function renderSkillsTab() {
@@ -747,6 +1092,7 @@ function renderSkillsTab() {
         })
         .join('')}
     </div>
+    ${activeSkillTab === 'smithing' ? renderForgeWorkshop(ops) : ''}
     ${auxSection}
     <div class="section">
       <div class="section-head">
@@ -897,6 +1243,42 @@ function renderM3Loadout(ops) {
   `
 }
 
+function renderBossReadiness(ops) {
+  const { player, stats } = state
+  const entries = Object.values(BOSS_READINESS || {}).sort((a, b) => a.level - b.level)
+  if (entries.length === 0) return ''
+  let boss = null
+  if (player.action?.kind === 'combat') {
+    boss = entries.find((e) => e.areaId && e.areaId === player.action.areaId) || null
+  }
+  if (!boss) {
+    const lvl = Number(stats.combatLevel || 1)
+    boss = entries.find((e) => e.level >= lvl) || entries[entries.length - 1]
+  }
+  if (!boss) return ''
+  const est = Math.max(
+    1,
+    Math.floor(Number(boss.maxHit) * Number(boss.heavyMul) * (1 - Number(stats.dr || 0)))
+  )
+  const thresholdPct = Math.round(Number(player.settings?.autoEatThreshold || 0.4) * 100)
+  const maxHp = Math.max(1, Number(stats.maxHp || 1))
+  const thresholdHp = Math.round(maxHp * (thresholdPct / 100))
+  const tone = est >= maxHp ? 'bad' : est > thresholdHp ? 'warn' : 'ok'
+  const bossName = ops ? boss.ops : boss.name
+  const line1 = ops
+    ? `${bossName} slam est ${est} vs auto_eat line ${thresholdPct}% (${est >= maxHp ? 'one-shot risk' : est > thresholdHp ? 'above line' : 'safe'})`
+    : `${bossName}重击预估承伤 ${est} vs 自动吃药线 ${thresholdPct}%${
+        est >= maxHp ? '（有秒杀风险）' : est > thresholdHp ? '（超过吃药线）' : '（安全）'
+      }`
+  const line2 = ops ? boss.hintOps : boss.hintZh
+  return `
+    <div class="boss-readiness">
+      <div class="boss-readiness-line ${tone}">${esc(line1)}</div>
+      <div class="muted boss-readiness-hint">${esc(line2)}</div>
+    </div>
+  `
+}
+
 function renderPipelineView() {
   const { player, armory, stats } = state
   const ops = player.settings.opsDisguise
@@ -1005,7 +1387,13 @@ function renderPipelineView() {
     <div class="section">
       <div class="section-head">
         <span>${ops ? 'PIPELINE LOADOUT' : '武器盘 · 编成'}</span>
-        <div class="inline-group">${presetBtns}</div>
+        <div class="inline-group">
+          <span class="muted" style="font-size:10px">${ops ? 'auto_grid:' : '自动组盘:'}</span>
+          <button data-act="armory-auto-grid" data-strategy="dps">${ops ? 'dps' : '攻伐'}</button>
+          <button data-act="armory-auto-grid" data-strategy="tank">${ops ? 'tank' : '生存'}</button>
+          <button data-act="armory-auto-grid" data-strategy="speed">${ops ? 'haste' : '挂机'}</button>
+          ${presetBtns}
+        </div>
       </div>
       <div class="section-body">
         <div class="kv-row">
@@ -1033,6 +1421,7 @@ function renderPipelineView() {
       </table>
       <div class="section-body">
         <div class="num" style="font-size:11px">${esc(summaryLine)}</div>
+        ${renderBossReadiness(ops)}
       </div>
     </div>
 
@@ -1143,7 +1532,10 @@ function renderCombatTab() {
     <div class="section">
       <div class="section-head">
         <span>${ops ? 'RUNTIME STATUS' : `战斗 Lv${stats.combatLevel} · ${stats.realmTitle}`}</span>
-        <span class="num">DR ${Math.round(stats.dr * 100)}% · Max ${stats.maxHit}</span>
+        <div class="inline-group">
+          <span class="num">DR ${Math.round(stats.dr * 100)}% · Max ${stats.maxHit}</span>
+          ${autoSalvageButtonHtml(ops)}
+        </div>
       </div>
       <div class="section-body">
         <div class="kv-row">
@@ -1456,14 +1848,42 @@ function renderCampTab() {
     .join('')
 
   const report = player.lastOfflineReport
-  const offlineBox = report
-    ? `
-      <div class="notice-box">
-        <span>${t('离线收获', 'offline')}: ${fmtTime(report.cappedMs)} · ${report.runs}${t('次', 'x')} · +${fmt(report.xpGained)}XP · ${t('农场', 'farm')}+${report.farmProgressGained}</span>
+  let offlineBox = ''
+  if (report) {
+    const baseBits = [
+      `${t('离线收获', 'offline')}: ${fmtTime(report.cappedMs)}`,
+      report.skillId ? `${report.runs}${t('次', 'x')}` : null,
+      report.xpGained ? `+${fmt(report.xpGained)}${t('XP', 'xp')}` : null,
+      report.farmProgressGained ? `${t('农场', 'farm')}+${report.farmProgressGained}` : null
+    ].filter(Boolean)
+    const combatBits = report.combatAreaId
+      ? [
+          `${t('战斗击杀', 'kills')} ${fmt(report.combatKills || 0)}`,
+          `${t('获装备', 'gear')} ${fmt(report.gearFound || 0)}${
+            report.gearAutoSalvaged
+              ? `/${t('自动分解', 'auto_slv')} ${fmt(report.gearAutoSalvaged)}`
+              : ''
+          }`,
+          `+${fmt(report.combatXpGained || 0)}${t('XP', 'xp')}`,
+          `+${fmt(report.stonesGained || 0)}${t('金币', 'g')}`,
+          report.dungeonClears ? `${t('通关', 'clr')} ${report.dungeonClears}` : null,
+          report.combatStoppedReason === 'out_of_food'
+            ? t('食物耗尽停机', 'out_of_food stop')
+            : report.combatStoppedReason === 'low_power'
+              ? t('战力不足停机', 'low_power stop')
+              : null
+        ].filter(Boolean)
+      : []
+    offlineBox = `
+      <div class="notice-box offline-report">
+        <div class="offline-report-lines">
+          <span>${baseBits.map((b) => esc(b)).join(' · ')}</span>
+          ${combatBits.length ? `<span class="num">${esc(combatBits.join(' · '))}</span>` : ''}
+        </div>
         <button data-act="dismiss-offline">${t('已知', 'ok')}</button>
       </div>
     `
-    : ''
+  }
 
   const histRows = history.records
     .slice(0, 8)
@@ -1948,6 +2368,32 @@ root.addEventListener('change', (ev) => {
     if (file) void importSaveFile(file, fileInput)
     return
   }
+  const forgeSel = ev.target.closest('select[data-forge-select]')
+  if (forgeSel) {
+    selectedForgeUid = forgeSel.value
+    selectOpenInBody = false
+    forgeSel.blur()
+    render()
+    return
+  }
+  const forgeAuxSel = ev.target.closest('select[data-forge-aux-select]')
+  if (forgeAuxSel) {
+    selectedForgeAux = forgeAuxSel.value
+    selectOpenInBody = false
+    forgeAuxSel.blur()
+    render()
+    return
+  }
+  const equipSel = ev.target.closest('select[data-equip-slot]')
+  if (equipSel) {
+    const slot = equipSel.dataset.equipSlot
+    const uid = equipSel.value || null
+    selectOpenInBody = false
+    equipSel.blur()
+    flushPendingBodyRender()
+    void sendAction({ type: 'armory.equipSlot', slot, uid })
+    return
+  }
   const auxSel = ev.target.closest('select[data-aux-select]')
   if (auxSel) {
     selectedAux = auxSel.value
@@ -2115,6 +2561,51 @@ root.addEventListener('click', (ev) => {
     case 'armory-wear':
       void sendAction({ type: 'armory.wear', uid: btn.dataset.uid })
       break
+    case 'armory-equip-best':
+      void sendAction({ type: 'armory.equipBest' })
+      break
+    case 'armory-auto-grid':
+      void sendAction({ type: 'armory.autoBuildGrid', strategy: btn.dataset.strategy })
+      break
+    case 'cycle-auto-salvage': {
+      const current = state.player.settings?.autoSalvageTier || 'off'
+      void sendAction({
+        type: 'settings.update',
+        patch: { autoSalvageTier: nextAutoSalvageTier(current) }
+      })
+      break
+    }
+    case 'forge-upgrade-quality':
+      void sendAction({ type: 'armory.upgradeQuality', uid: btn.dataset.uid })
+      break
+    case 'forge-temper-material':
+      void sendAction({
+        type: 'armory.temper',
+        targetUid: btn.dataset.uid,
+        useMaterials: true
+      })
+      break
+    case 'forge-reforge':
+      void sendAction({
+        type: 'armory.reforgeVariant',
+        uid: btn.dataset.uid,
+        auxItemId: selectedForgeAux || null
+      })
+      break
+    case 'forge-set-core':
+      void sendAction({ type: 'armory.setCore', uid: btn.dataset.uid })
+      break
+    case 'forge-add-grid': {
+      const armory = state.armory || { presets: [] }
+      const preset = (armory.presets || [])[armory.activePresetIndex] || { gridUids: [] }
+      const slotIndex = (preset.gridUids || []).findIndex((u) => !u)
+      if (slotIndex < 0) {
+        showToast(t('盘位已满', 'pipeline full'))
+        break
+      }
+      void sendAction({ type: 'armory.setGridSlot', slotIndex, uid: btn.dataset.uid })
+      break
+    }
     case 'nurture-advance':
       void sendAction({ type: 'nurture.advance', uid: btn.dataset.uid })
       break

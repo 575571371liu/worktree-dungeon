@@ -338,7 +338,9 @@ export function computeStats(
     // legacy weapon slot (which is kept synced for display).
     let itemId = player.equipment[slot]
     if (slot === 'weapon' && armory) {
-      itemId = coreWeaponItem ? makeItemVariant(coreWeaponItem.defId, coreWeaponItem.quality) : null
+      itemId = coreWeaponItem
+        ? makeItemVariant(coreWeaponItem.defId, coreWeaponItem.quality)
+        : (player.equipment.weapon ?? null)
     }
     if (!itemId) continue
     const def = getItemDef(itemId)

@@ -2,18 +2,27 @@ import { assert, describe, test } from 'orca/testing'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { ArmoryState, PlayerState } from '../src/protocol'
 import { calcHitChance, enterCombatArea, openChest, RESPAWN_MS, spawnEnemy, tickCombat, WAVE_TIMEOUT_MS } from '../src/engine/combat'
 import {
   addGearToArmory,
   ARMORY_CAPACITY,
+  autoBuildGrid,
   createInitialArmoryState,
+  equipBestGear,
+  equipSlotGear,
   findTemperFodder,
+  getQualityUpgradeCost,
+  getTemperMaterialCost,
+  reforgeGearVariant,
   salvageArmoryGear,
   setCoreWeapon,
   setGridSlot,
   switchPreset,
   temperGear,
-  upgradeGearSkill
+  temperGearWithMaterials,
+  upgradeGearSkill,
+  upgradeGearQuality
 } from '../src/engine/armory'
 import {
   advanceFarmGrowth,
@@ -109,6 +118,7 @@ import {
 import { MAX_NURTURE_STAGE, NURTURE_STAGES } from '../src/content/nurture'
 import {
   AREA_BY_ID,
+  BOSS_MECHANIC_HINTS,
   COMBAT_CLASS_META,
   ELEMENT_ADVANTAGE_MUL,
   ELEMENT_DISADVANTAGE_MUL,
@@ -121,7 +131,8 @@ import {
   getElementMultiplier,
   getTribulationAffixes,
   getTribulationMonsterDef,
-  getTribulationRewards
+  getTribulationRewards,
+  rollCombatQualityTier
 } from '../src/content/combat'
 import {
   CHEST_TIER_META,
@@ -134,7 +145,17 @@ import {
   MAX_GUARDIAN_TIER as ENGINE_GUARDIAN_MAX_TIER
 } from '../src/content/guardians'
 import { fmt, fmtTime, levelFromXp, xpForLevel, XP_TABLE } from '../src/engine/xp'
-import { getItemDef, getItemDisplayName, getQualityProbabilities, getSalvageOutput, makeItemVariant, rollQualityTier } from '../src/content/items'
+import {
+  getGearDropDisplayName,
+  getGearMetalTier,
+  getItemDef,
+  getItemDisplayName,
+  getQualityProbabilities,
+  getSalvageOutput,
+  makeItemVariant,
+  QUALITY_ORDER,
+  rollQualityTier
+} from '../src/content/items'
 import {
   getMasteryPoolCap,
   MASTERY_POOL_MILESTONES,
@@ -145,7 +166,13 @@ import {
   FISHING_RECIPES
 } from '../src/content/skills'
 import { CROPS, FARM_GOLEM_COST, FARM_PLOT_COUNT } from '../src/content/crops'
-import { GRID_KIND_LABELS, GRID_SKILLS, GRID_ZONES, getGridSkillForGear } from '../src/content/grid'
+import {
+  GRID_KIND_LABELS,
+  GRID_SKILLS,
+  GRID_ZONES,
+  getGearZone,
+  getGridSkillForGear
+} from '../src/content/grid'
 import { CODEX_SETS } from '../src/content/codex'
 import { getTechniqueSlotCount, TECHNIQUES } from '../src/content/techniques'
 
@@ -1271,7 +1298,7 @@ describe('combat & blood_realm dungeon', () => {
 })
 
 describe('offline settlement & work aura', () => {
-  test('offline caps at 12h, settles living skill + farm, excludes combat', () => {
+  test('offline caps at 12h, settles living skill + farm and deterministically settles combat', () => {
     const player = createInitialPlayerState(0)
     player.action = { kind: 'skill', skill: 'mining', recipeId: 'copper_ore', progressMs: 0 }
     plantPlot(player, 0, 'crimson_berry')
@@ -1283,13 +1310,49 @@ describe('offline settlement & work aura', () => {
     assert.ok((player.inventory.copper_ore ?? 0) > 0)
     assert.equal(player.farm[0].ready, true)
 
-    // Combat offline must produce 0 runs
+    // Combat offline now settles deterministically with explicit safety guards (no free rewards).
     const combatPlayer = createInitialPlayerState(0)
+    for (const key of ['attack', 'strength', 'defense', 'hitpoints'] as const) {
+      combatPlayer.combatSkills[key].xp = XP_TABLE[80]
+    }
     combatPlayer.action = { kind: 'combat', areaId: 'forest', isDungeon: false }
-    const combatReport = applyOfflineProgress(combatPlayer, 3 * 60 * 60 * 1000)
+    combatPlayer.foodSlot = 'kun_feast'
+    combatPlayer.inventory.kun_feast = 3000
+    const combat = createInitialCombatState()
+    combat.areaId = 'forest'
+    combat.isDungeon = false
+    const armory = createInitialArmoryState()
+    const weapon = addGearToArmory(armory, combatPlayer, {
+      defId: 'amethyst_sword',
+      quality: 'immortal'
+    }).item!
+    for (const defId of [
+      'amethyst_armor',
+      'amethyst_shield',
+      'amethyst_helmet',
+      'amethyst_boots',
+      'amethyst_jade'
+    ]) {
+      addGearToArmory(armory, combatPlayer, { defId, quality: 'immortal' })
+    }
+    setCoreWeapon(armory, weapon.uid)
+    equipBestGear(armory, combatPlayer)
+    const combatReport = applyOfflineProgress(
+      combatPlayer,
+      3 * 60 * 60 * 1000,
+      combat,
+      armory,
+      createSeededRng({ rngSeed: 42 })
+    )
     assert.ok(combatReport !== null)
     assert.equal(combatReport.runs, 0)
     assert.equal(combatReport.xpGained, 0)
+    assert.equal(combatReport.combatAreaId, 'forest')
+    assert.ok((combatReport.combatKills ?? 0) > 0)
+    assert.ok((combatReport.combatXpGained ?? 0) > 0)
+    assert.ok((combatReport.stonesGained ?? 0) > 0)
+    assert.ok((combatReport.gearFound ?? 0) > 0)
+    assert.ok(combatPlayer.combatSkills.attack.xp > XP_TABLE[80])
   })
 
   test('work aura bonuses, tool hook 5s cooldown, and chest cap', () => {
@@ -2532,6 +2595,992 @@ describe('Stage 5 M4 nurture, ascension, immortal bone & disguise', () => {
     assert.equal(cjk.test(r2.message ?? ''), false)
     assert.equal(cjk.test(r3.message ?? ''), false)
     assert.equal(ASCENSION_LEVEL_REQ, 75)
+  })
+})
+
+describe('Core loop: combat loot, quality tiers & auto salvage', () => {
+  test('every monster drops gear and enhancement materials at generous rates', () => {
+    const requiredMaterials = [
+      'copper_ore',
+      'iron_ore',
+      'amethyst_ore',
+      'star_core',
+      'spirit_gem',
+      'rune_stone',
+      'amethyst_shard',
+      'star_dust'
+    ]
+    const allMaterialDrops = new Set<string>()
+    const gearSlots = new Set<string>()
+    const weaponClasses = new Set<string>()
+    const wildIds = new Set<string>([
+      ...AREA_BY_ID.forest.monsterIds,
+      ...AREA_BY_ID.mine_ruins.monsterIds
+    ])
+    const guardIds = new Set<string>([
+      ...AREA_BY_ID.blood_realm.monsterIds,
+      ...AREA_BY_ID.sky_furnace.monsterIds,
+      ...AREA_BY_ID.frost_abyss.monsterIds,
+      ...AREA_BY_ID.astral_domain.monsterIds
+    ].filter((id) => !MONSTERS[id].isBoss))
+
+    for (const def of Object.values(MONSTERS)) {
+      assert.ok((def.gearDrops ?? []).length >= 1, `${def.id} missing gearDrops`)
+      const gearChance = (def.gearDrops ?? []).reduce((sum, d) => sum + d.chance, 0)
+      if (wildIds.has(def.id)) {
+        assert.ok(
+          gearChance >= 0.25 && gearChance <= 0.45,
+          `${def.id} wild gear chance ${gearChance}`
+        )
+      } else if (guardIds.has(def.id)) {
+        assert.ok(
+          gearChance >= 0.5 && gearChance <= 0.66,
+          `${def.id} guard gear chance ${gearChance}`
+        )
+      }
+      if (def.isBoss) {
+        assert.equal(def.gearDrops![0].chance, 1, `${def.id} boss must guarantee gear`)
+        assert.ok(def.gearDrops!.length <= 2, `${def.id} boss drops 1-2 gear`)
+      }
+      for (const drop of def.gearDrops ?? []) {
+        const gdef = getItemDef(drop.itemId)
+        assert.equal(gdef?.category, 'gear', `${def.id} drop ${drop.itemId} is not gear`)
+        if (gdef?.slot) gearSlots.add(gdef.slot)
+        if (gdef?.slot === 'weapon' && gdef.combatClass) weaponClasses.add(gdef.combatClass)
+      }
+      for (const drop of def.drops) {
+        const itemDef = getItemDef(drop.itemId)
+        assert.ok(itemDef, `${def.id} unknown drop ${drop.itemId}`)
+        if (
+          itemDef?.category === 'ore' ||
+          itemDef?.category === 'gem' ||
+          itemDef?.category === 'material'
+        ) {
+          allMaterialDrops.add(drop.itemId)
+        }
+      }
+    }
+    for (const slot of ['weapon', 'helmet', 'armor', 'shield', 'boots', 'accessory']) {
+      assert.ok(gearSlots.has(slot), `missing gear slot drop: ${slot}`)
+    }
+    for (const cc of ['melee', 'ranged', 'magic']) {
+      assert.ok(weaponClasses.has(cc), `missing weapon class drop: ${cc}`)
+    }
+    for (const mat of requiredMaterials) {
+      assert.ok(allMaterialDrops.has(mat), `missing material drop: ${mat}`)
+    }
+    for (const isBoss of [false, true]) {
+      const tdef = getTribulationMonsterDef(8, isBoss ? 4 : 0)
+      assert.ok((tdef.gearDrops ?? []).length >= 1)
+      if (isBoss) assert.equal(tdef.gearDrops![0].chance, 1)
+      const ids = tdef.drops.map((d) => d.itemId)
+      assert.ok(ids.includes('star_dust'))
+      assert.ok(ids.includes('rune_stone'))
+      assert.ok(ids.includes('star_core'))
+    }
+  })
+
+  test('rollCombatQualityTier scales by level, boss flag and tribulation layer', () => {
+    const sample = (level: number, boss: boolean, layer: number, seed: number) => {
+      const rng = createSeededRng({ rngSeed: seed })
+      const counts: Record<string, number> = { common: 0, spirit: 0, treasure: 0, immortal: 0 }
+      const n = 6000
+      for (let i = 0; i < n; i++) {
+        counts[rollCombatQualityTier(level, boss, layer, rng)] += 1
+      }
+      return {
+        common: counts.common / n,
+        spirit: counts.spirit / n,
+        treasure: counts.treasure / n,
+        immortal: counts.immortal / n
+      }
+    }
+    const low = sample(5, false, 0, 11)
+    const mid = sample(20, false, 0, 11)
+    const midBoss = sample(34, true, 0, 11)
+    const high = sample(55, false, 0, 11)
+    const highBoss = sample(72, true, 0, 11)
+    const deep = sample(60, false, 30, 11)
+    assert.ok(low.common > 0.78 && low.spirit > 0.05 && low.treasure < 0.05)
+    assert.equal(low.immortal, 0)
+    assert.ok(mid.spirit > low.spirit && mid.treasure > low.treasure)
+    assert.ok(midBoss.immortal > 0.02)
+    assert.ok(high.treasure + high.immortal > mid.treasure + mid.immortal)
+    assert.ok(highBoss.immortal > midBoss.immortal)
+    assert.ok(deep.treasure + deep.immortal > high.treasure + high.immortal)
+  })
+
+  test('combat kill drops quality gear into armory, registers codex and logs bilingually', () => {
+    const player = createInitialPlayerState(1000)
+    player.settings.opsDisguise = true
+    const armory = createInitialArmoryState()
+    const combat = createInitialCombatState()
+    assert.equal(enterCombatArea(player, combat, 'forest', false, () => 0, armory), true)
+    combat.enemy!.hp = 1
+    combat.enemy!.attackMs = 0
+    combat.enemy!.attackIntervalMs = 999_999
+    combat.playerAttackMs = 999_999
+    const res = tickCombat(player, combat, 10, 0, 2000, () => 0, armory)
+    assert.equal(res.killed, true)
+    assert.ok(armory.items.length >= 3)
+    assert.ok(armory.items.every((it) => it.quality === 'treasure'))
+    for (const it of armory.items) {
+      assert.ok(player.codex.gear.includes(it.defId), `codex missing ${it.defId}`)
+    }
+    const lootLogs = res.logs.filter((l) => l.kind === 'loot')
+    assert.ok(lootLogs.some((l) => /击败/.test(l.text) && /\[稀有\]/.test(l.text)))
+    assert.ok(lootLogs.some((l) => /^cleared mob_slime:/.test(l.opsText) && /\[t2\]/.test(l.opsText)))
+    for (const log of lootLogs) {
+      assert.equal(/[\u4e00-\u9fff]/.test(log.opsText), false, `CJK in ops log: ${log.opsText}`)
+    }
+    assert.equal(getGearDropDisplayName('iron_sword', 'spirit', false), '[精良]精铁剑')
+    assert.equal(getGearDropDisplayName('iron_sword', 'spirit', true), '[t1]wpn_iron')
+    assert.equal(getGearDropDisplayName('bronze_sword', 'common', false), '[普通]青铜剑')
+    assert.equal(getGearDropDisplayName('bronze_sword', 'common', true), '[t0]wpn_bronze')
+  })
+
+  test('autoSalvageTier off/common/spirit filters drops & chests while manual forge stays intact', () => {
+    const player = createInitialPlayerState(1000)
+    const armory = createInitialArmoryState()
+    player.settings.autoSalvageTier = 'off'
+    let res = addGearToArmory(
+      armory,
+      player,
+      { defId: 'bronze_sword', quality: 'common' },
+      1000,
+      { applyAutoSalvage: true }
+    )
+    assert.ok(res.item)
+    assert.equal(res.autoSalvaged, undefined)
+
+    player.settings.autoSalvageTier = 'common'
+    const ingotsBefore = player.inventory.bronze_ingot ?? 0
+    const runesBefore = player.inventory.rune_stone ?? 0
+    const crystalsBefore = player.sourceCrystals
+    res = addGearToArmory(
+      armory,
+      player,
+      { defId: 'bronze_sword', quality: 'common' },
+      1000,
+      { applyAutoSalvage: true }
+    )
+    assert.equal(res.item, null)
+    assert.equal(res.autoSalvaged, true)
+    assert.equal(armory.items.length, 1)
+    assert.equal(player.inventory.bronze_ingot, ingotsBefore + 1)
+    assert.equal(player.inventory.rune_stone, runesBefore + 1)
+    assert.equal(player.sourceCrystals, crystalsBefore + 1)
+    assert.match(res.logs[0].text, /自动分解/)
+    assert.equal(/[\u4e00-\u9fff]/.test(res.logs[0].opsText), false)
+
+    res = addGearToArmory(
+      armory,
+      player,
+      { defId: 'bronze_sword', quality: 'spirit' },
+      1000,
+      { applyAutoSalvage: true }
+    )
+    assert.ok(res.item)
+
+    player.settings.autoSalvageTier = 'spirit'
+    const runesBeforeSpirit = player.inventory.rune_stone ?? 0
+    res = addGearToArmory(
+      armory,
+      player,
+      { defId: 'bronze_sword', quality: 'spirit' },
+      1000,
+      { applyAutoSalvage: true }
+    )
+    assert.equal(res.item, null)
+    assert.equal(res.autoSalvaged, true)
+    assert.equal(player.inventory.rune_stone, runesBeforeSpirit + 2)
+    res = addGearToArmory(
+      armory,
+      player,
+      { defId: 'bronze_sword', quality: 'treasure' },
+      1000,
+      { applyAutoSalvage: true }
+    )
+    assert.ok(res.item)
+
+    // Direct forge outputs must never trigger auto-salvage.
+    const forgePlayer = createInitialPlayerState(1000)
+    forgePlayer.settings.autoSalvageTier = 'common'
+    forgePlayer.skills.smithing.xp = XP_TABLE[10]
+    forgePlayer.inventory.bronze_ingot = 2
+    const forgeArmory = createInitialArmoryState()
+    applyGameAction(
+      forgePlayer,
+      createInitialCombatState(),
+      { type: 'action.startSkill', skill: 'smithing', recipeId: 'bronze_sword' },
+      0,
+      1000,
+      () => 0.99,
+      forgeArmory
+    )
+    tickSkillLoop(forgePlayer, 3000, 0, () => 0.5, forgeArmory)
+    assert.equal(forgeArmory.items.length, 1)
+    assert.equal(forgeArmory.items[0].quality, 'common')
+
+    // Combat drops of common gear auto-salvage into materials, rune stones and stardust.
+    const battlePlayer = createInitialPlayerState(1000)
+    battlePlayer.settings.autoSalvageTier = 'common'
+    const battleArmory = createInitialArmoryState()
+    const battleCombat = createInitialCombatState()
+    assert.equal(enterCombatArea(battlePlayer, battleCombat, 'forest', false, () => 0, battleArmory), true)
+    battleCombat.enemy!.hp = 1
+    battleCombat.enemy!.attackIntervalMs = 999_999
+    battleCombat.playerAttackMs = 999_999
+    let seqCall = 0
+    const seqRng = () => {
+      const i = seqCall++
+      // calls: hit, damage, stones, 10 material rolls, then (chance, qty, quality)*3
+      if (i >= 13 && (i - 13) % 3 === 2) return 0.99
+      return 0
+    }
+    const battleRes = tickCombat(battlePlayer, battleCombat, 10, 0, 2000, seqRng, battleArmory)
+    assert.equal(battleRes.killed, true)
+    assert.equal(battleArmory.items.length, 0)
+    assert.ok((battlePlayer.inventory.bronze_ingot ?? 0) > 0)
+    assert.ok((battlePlayer.inventory.rune_stone ?? 0) > 0)
+    assert.ok(battlePlayer.sourceCrystals > 0)
+    assert.ok(battleRes.logs.some((l) => /auto-salvaged/.test(l.opsText)))
+    for (const log of battleRes.logs) {
+      assert.equal(/[\u4e00-\u9fff]/.test(log.opsText), false, `CJK in combat ops log: ${log.opsText}`)
+    }
+
+    // Chest gear also respects auto-salvage.
+    const chestPlayer = createInitialPlayerState(1000)
+    chestPlayer.settings.autoSalvageTier = 'common'
+    const chestCombat = createInitialCombatState()
+    chestCombat.pendingChests.push({ id: 'dng_auto', kind: 'dungeon', createdAt: 1000 })
+    const chestArmory = createInitialArmoryState()
+    const opened = openChest(chestPlayer, chestCombat, 'dng_auto', () => 0.99, chestArmory)
+    assert.ok(opened)
+    assert.equal(chestArmory.items.length, 0)
+    assert.ok((chestPlayer.inventory.amethyst_ingot ?? 0) > 0)
+    assert.ok((chestPlayer.inventory.rune_stone ?? 0) > 0)
+    assert.ok(opened.logs.some((l) => /auto-salvaged/.test(l.opsText)))
+    for (const log of opened.logs) {
+      assert.equal(/[\u4e00-\u9fff]/.test(log.opsText), false)
+    }
+  })
+})
+
+describe('Forge workshop: rarity up, material breakthrough & reforge', () => {
+  test('upgradeQuality steps common->spirit->treasure->immortal, preserves stars and raises stage_hook floor', () => {
+    assert.deepEqual(QUALITY_ORDER, ['common', 'spirit', 'treasure', 'immortal'])
+    const bronzeMid = getQualityUpgradeCost('bronze_sword', 'spirit')!
+    const ironMid = getQualityUpgradeCost('iron_sword', 'spirit')!
+    const amethystMid = getQualityUpgradeCost('amethyst_sword', 'spirit')!
+    assert.ok(amethystMid.gold > ironMid.gold && ironMid.gold > bronzeMid.gold)
+    const immortalCost = getQualityUpgradeCost('amethyst_sword', 'treasure')!
+    assert.ok(immortalCost.materials.amethyst_shard > 0)
+    assert.ok(immortalCost.materials.star_dust > 0)
+    assert.ok(immortalCost.gold > getQualityUpgradeCost('amethyst_sword', 'spirit')!.gold)
+    assert.equal(getQualityUpgradeCost('iron_sword', 'immortal'), null)
+    assert.equal(getGearMetalTier('bronze_sword'), 'bronze')
+    assert.equal(getGearMetalTier('iron_bow'), 'iron')
+    assert.equal(getGearMetalTier('amethyst_talisman'), 'amethyst')
+
+    const player = createInitialPlayerState(1000)
+    player.spiritStones = 100_000
+    player.inventory = {
+      iron_ingot: 30,
+      spirit_gem: 10,
+      rune_stone: 30,
+      amethyst_shard: 10,
+      star_dust: 10
+    }
+    const armory = createInitialArmoryState()
+    const item = addGearToArmory(armory, player, {
+      defId: 'iron_sword',
+      quality: 'common',
+      variantId: 'spirit_gem'
+    }).item!
+    item.star = 2
+    item.skillLv = 1
+    assert.equal(setCoreWeapon(armory, item.uid).ok, true)
+    const xpBefore = player.skills.smithing.xp
+    const poolBefore = player.skills.smithing.poolXp
+
+    let res = upgradeGearQuality(armory, player, item.uid)
+    assert.equal(res.ok, true)
+    assert.equal(item.quality, 'spirit')
+    assert.equal(item.star, 2)
+    assert.equal(item.variantId, 'spirit_gem')
+    assert.equal(item.skillLv, 3)
+    assert.equal(armory.presets[0].coreWeaponUid, item.uid)
+    assert.equal(player.equipment.weapon, makeItemVariant('iron_sword', 'spirit'))
+    assert.equal(player.inventory.iron_ingot, 28)
+    assert.equal(player.inventory.spirit_gem, 9)
+    assert.equal(player.inventory.rune_stone, 29)
+    assert.equal(player.spiritStones, 100_000 - 80)
+
+    res = upgradeGearQuality(armory, player, item.uid)
+    assert.equal(res.ok, true)
+    assert.equal(item.quality, 'treasure')
+    assert.equal(item.star, 2)
+    assert.equal(item.skillLv, 5)
+    assert.equal(player.inventory.iron_ingot, 24)
+    assert.equal(player.inventory.rune_stone, 27)
+    assert.equal(player.spiritStones, 100_000 - 80 - 280)
+
+    res = upgradeGearQuality(armory, player, item.uid)
+    assert.equal(res.ok, true)
+    assert.equal(item.quality, 'immortal')
+    assert.equal(item.star, 2)
+    assert.equal(item.skillLv, 7)
+    assert.equal(player.inventory.iron_ingot, 18)
+    assert.equal(player.inventory.spirit_gem, 4)
+    assert.equal(player.inventory.rune_stone, 23)
+    assert.equal(player.inventory.amethyst_shard, 8)
+    assert.equal(player.inventory.star_dust, 9)
+    assert.equal(player.spiritStones, 100_000 - 80 - 280 - 900)
+    assert.ok(player.skills.smithing.xp > xpBefore)
+    assert.ok(player.skills.smithing.poolXp > poolBefore)
+    assert.ok(res.zhMessage.includes('升品成功'))
+    assert.equal(/[\u4e00-\u9fff]/.test(res.opsMessage), false)
+
+    const maxed = upgradeGearQuality(armory, player, item.uid)
+    assert.equal(maxed.ok, false)
+    assert.equal(item.quality, 'immortal')
+
+    // Worn non-weapon slots follow the upgraded variant key too.
+    const armorItem = addGearToArmory(armory, player, {
+      defId: 'iron_armor',
+      quality: 'common'
+    }).item!
+    player.equipment.armor = 'iron_armor'
+    const armorUp = upgradeGearQuality(armory, player, armorItem.uid)
+    assert.equal(armorUp.ok, true)
+    assert.equal(player.equipment.armor, makeItemVariant('iron_armor', 'spirit'))
+
+    const poor = createInitialPlayerState(1000)
+    poor.settings.opsDisguise = true
+    poor.inventory.iron_ingot = 1
+    const poorArmory = createInitialArmoryState()
+    const poorItem = addGearToArmory(poorArmory, poor, {
+      defId: 'iron_sword',
+      quality: 'common'
+    }).item!
+    const actionRes = applyGameAction(
+      poor,
+      createInitialCombatState(),
+      { type: 'armory.upgradeQuality', uid: poorItem.uid },
+      0,
+      1000,
+      () => 0.5,
+      poorArmory
+    )
+    assert.equal(actionRes.ok, false)
+    assert.equal(poorItem.quality, 'common')
+    assert.equal(/[\u4e00-\u9fff]/.test(actionRes.message ?? ''), false)
+  })
+
+  test('material breakthrough tempers 0* -> 4* with escalating ingot/rune/stardust/shard costs', () => {
+    const player = createInitialPlayerState(1000)
+    player.inventory = {
+      iron_ingot: 100,
+      rune_stone: 100,
+      star_dust: 100,
+      spirit_gem: 100,
+      amethyst_shard: 100
+    }
+    const armory = createInitialArmoryState()
+    const item = addGearToArmory(armory, player, {
+      defId: 'iron_sword',
+      quality: 'spirit'
+    }).item!
+    const xpBefore = player.skills.smithing.xp
+    for (let star = 0; star < 4; star++) {
+      const cost = getTemperMaterialCost(item.defId, star)!
+      const before = { ...player.inventory }
+      const res = temperGearWithMaterials(armory, player, item.uid)
+      assert.equal(res.ok, true)
+      assert.equal(item.star, star + 1)
+      for (const [id, qty] of Object.entries(cost.materials)) {
+        assert.equal(player.inventory[id] ?? 0, (before[id] ?? 0) - qty, `cost ${id}`)
+      }
+      assert.equal(/[\u4e00-\u9fff]/.test(res.opsMessage), false)
+    }
+    assert.ok((player.inventory.spirit_gem ?? 0) < 100)
+    assert.ok((player.inventory.amethyst_shard ?? 0) < 100)
+    assert.ok(player.skills.smithing.xp > xpBefore)
+    assert.equal(temperGearWithMaterials(armory, player, item.uid).ok, false)
+
+    // Reducer falls back to materials when no same-name fodder exists, and honors explicit useMaterials.
+    const p2 = createInitialPlayerState(1000)
+    p2.settings.opsDisguise = true
+    p2.inventory = {
+      iron_ingot: 20,
+      rune_stone: 20,
+      star_dust: 20,
+      spirit_gem: 20,
+      amethyst_shard: 20
+    }
+    const a2 = createInitialArmoryState()
+    const target = addGearToArmory(a2, p2, { defId: 'iron_sword', quality: 'common' }).item!
+    const fallback = applyGameAction(
+      p2,
+      createInitialCombatState(),
+      { type: 'armory.temper', targetUid: target.uid },
+      0,
+      1000,
+      () => 0.5,
+      a2
+    )
+    assert.equal(fallback.ok, true)
+    assert.equal(target.star, 1)
+    assert.equal(/[\u4e00-\u9fff]/.test(fallback.message ?? ''), false)
+
+    const fodder = addGearToArmory(a2, p2, { defId: 'iron_sword', quality: 'common' }).item!
+    const explicit = applyGameAction(
+      p2,
+      createInitialCombatState(),
+      { type: 'armory.temper', targetUid: target.uid, useMaterials: true },
+      0,
+      1000,
+      () => 0.5,
+      a2
+    )
+    assert.equal(explicit.ok, true)
+    assert.equal(target.star, 2)
+    assert.equal(a2.items.some((it) => it.uid === fodder.uid), true)
+  })
+
+  test('reforgeVariant maps aux materials to grid kinds, resets with null, rejects exotic gear', () => {
+    const player = createInitialPlayerState(1000)
+    player.inventory = {
+      rune_stone: 20,
+      spirit_gem: 1,
+      iron_ore: 2,
+      amethyst_shard: 1,
+      rejuv_herb: 1,
+      crimson_berry: 1
+    }
+    const armory = createInitialArmoryState()
+    const sword = addGearToArmory(armory, player, { defId: 'iron_sword', quality: 'common' }).item!
+    const cases: [string, string][] = [
+      ['spirit_gem', 'dr'],
+      ['iron_ore', 'atk'],
+      ['amethyst_shard', 'atk'],
+      ['rejuv_herb', 'regen'],
+      ['crimson_berry', 'haste']
+    ]
+    const xpBefore = player.skills.smithing.xp
+    let runes = 20
+    for (const [aux, expectedKind] of cases) {
+      const res = reforgeGearVariant(armory, player, sword.uid, aux)
+      assert.equal(res.ok, true)
+      assert.equal(sword.variantId, aux)
+      assert.equal(getGridSkillForGear(sword.defId, sword.variantId).kind, expectedKind)
+      runes -= 2
+      assert.equal(player.inventory.rune_stone, runes)
+      assert.equal(/[\u4e00-\u9fff]/.test(res.opsMessage), false)
+    }
+    const reset = reforgeGearVariant(armory, player, sword.uid, null)
+    assert.equal(reset.ok, true)
+    assert.equal(sword.variantId, null)
+    assert.equal(getGridSkillForGear(sword.defId, null).kind, 'atk')
+    assert.equal(player.inventory.rune_stone, runes - 2)
+    assert.ok(player.skills.smithing.xp > xpBefore)
+
+    const missingAux = reforgeGearVariant(armory, player, sword.uid, 'spirit_gem')
+    assert.equal(missingAux.ok, false)
+    const ex = addGearToArmory(armory, player, { defId: 'ex_chaos_sword', quality: 'common' }).item!
+    const exRes = reforgeGearVariant(armory, player, ex.uid, 'iron_ore')
+    assert.equal(exRes.ok, false)
+    assert.equal(ex.variantId, null)
+    assert.equal(/[\u4e00-\u9fff]/.test(exRes.opsMessage), false)
+
+    player.settings.opsDisguise = true
+    const action = applyGameAction(
+      player,
+      createInitialCombatState(),
+      { type: 'armory.reforgeVariant', uid: sword.uid, auxItemId: 'iron_ore' },
+      0,
+      1000,
+      () => 0.5,
+      armory
+    )
+    assert.equal(action.ok, true)
+    assert.equal(sword.variantId, 'iron_ore')
+    assert.equal(/[\u4e00-\u9fff]/.test(action.message ?? ''), false)
+  })
+})
+
+describe('Hero loadout: equip best, slot equip, auto grid & boss readiness', () => {
+  test('equipBest chars all 6 slots (including legacy inventory gear) and equipSlot switches slots safely', () => {
+    const player = createInitialPlayerState(1000)
+    const armory = createInitialArmoryState()
+    const weakSword = addGearToArmory(armory, player, { defId: 'bronze_sword', quality: 'common' }).item!
+    const bestSword = addGearToArmory(armory, player, { defId: 'iron_sword', quality: 'spirit' }).item!
+    assert.equal(setGridSlot(armory, 0, bestSword.uid).ok, true)
+    const amethystArmor = addGearToArmory(armory, player, { defId: 'amethyst_armor', quality: 'common' }).item!
+    addGearToArmory(armory, player, { defId: 'iron_armor', quality: 'common' })
+    addGearToArmory(armory, player, { defId: 'iron_helmet', quality: 'common' })
+    const amethystHelmet = addGearToArmory(armory, player, { defId: 'amethyst_helmet', quality: 'spirit' }).item!
+    addGearToArmory(armory, player, { defId: 'amethyst_shield', quality: 'common' })
+    addGearToArmory(armory, player, { defId: 'amethyst_boots', quality: 'common' })
+    addGearToArmory(armory, player, { defId: 'amethyst_jade', quality: 'common' })
+    player.inventory.bronze_jade__immortal = 1
+
+    const res = equipBestGear(armory, player)
+    assert.equal(res.ok, true)
+    assert.match(res.zhMessage, /已一键换装 6 个槽位/)
+    assert.equal(armory.presets[0].coreWeaponUid, bestSword.uid)
+    assert.equal(armory.presets[0].gridUids[0], null)
+    assert.equal(player.equipment.weapon, makeItemVariant('iron_sword', 'spirit'))
+    assert.equal(player.equipment.armor, makeItemVariant('amethyst_armor', 'common'))
+    assert.equal(player.equipment.helmet, makeItemVariant('amethyst_helmet', 'spirit'))
+    assert.equal(player.equipment.shield, makeItemVariant('amethyst_shield', 'common'))
+    assert.equal(player.equipment.boots, makeItemVariant('amethyst_boots', 'common'))
+    assert.equal(player.equipment.accessory, 'bronze_jade__immortal')
+    assert.equal(/[\u4e00-\u9fff]/.test(res.opsMessage), false)
+
+    const stable = equipBestGear(armory, player)
+    assert.equal(stable.ok, true)
+    assert.equal(stable.zhMessage, '当前已是最佳配装')
+    assert.equal(/[\u4e00-\u9fff]/.test(stable.opsMessage), false)
+
+    const combat = createInitialCombatState()
+    const clearedArmor = applyGameAction(
+      player,
+      combat,
+      { type: 'armory.equipSlot', slot: 'armor', uid: null },
+      0,
+      1000,
+      () => 0.5,
+      armory
+    )
+    assert.equal(clearedArmor.ok, true)
+    assert.equal(player.equipment.armor, null)
+
+    const equippedArmor = applyGameAction(
+      player,
+      combat,
+      { type: 'armory.equipSlot', slot: 'armor', uid: amethystArmor.uid },
+      0,
+      1000,
+      () => 0.5,
+      armory
+    )
+    assert.equal(equippedArmor.ok, true)
+    assert.equal(player.equipment.armor, makeItemVariant('amethyst_armor', 'common'))
+
+    const wrongSlot = equipSlotGear(armory, player, 'weapon', amethystArmor.uid)
+    assert.equal(wrongSlot.ok, false)
+
+    const weaponSwitch = applyGameAction(
+      player,
+      combat,
+      { type: 'armory.equipSlot', slot: 'weapon', uid: weakSword.uid },
+      0,
+      1000,
+      () => 0.5,
+      armory
+    )
+    assert.equal(weaponSwitch.ok, true)
+    assert.equal(armory.presets[0].coreWeaponUid, weakSword.uid)
+    assert.equal(player.equipment.weapon, 'bronze_sword')
+
+    const helmetSwitch = applyGameAction(
+      player,
+      combat,
+      { type: 'armory.equipSlot', slot: 'helmet', uid: amethystHelmet.uid },
+      0,
+      1000,
+      () => 0.5,
+      armory
+    )
+    assert.equal(helmetSwitch.ok, true)
+    assert.equal(player.equipment.helmet, makeItemVariant('amethyst_helmet', 'spirit'))
+
+    player.settings.opsDisguise = true
+    const opsClear = applyGameAction(
+      player,
+      combat,
+      { type: 'armory.equipSlot', slot: 'weapon', uid: null },
+      0,
+      1000,
+      () => 0.5,
+      armory
+    )
+    assert.equal(opsClear.ok, true)
+    assert.equal(armory.presets[0].coreWeaponUid, null)
+    assert.equal(player.equipment.weapon, null)
+    assert.equal(/[\u4e00-\u9fff]/.test(opsClear.message ?? ''), false)
+  })
+
+  test('autoBuildGrid fills 9 slots by strategy without duplicating core weapon', () => {
+    const player = createInitialPlayerState(1000)
+    const armory = createInitialArmoryState()
+    const defs = [
+      'bronze_sword',
+      'bronze_armor',
+      'bronze_shield',
+      'bronze_boots',
+      'bronze_jade',
+      'bronze_helmet',
+      'amethyst_sword',
+      'amethyst_armor',
+      'amethyst_boots',
+      'amethyst_jade',
+      'ex_chaos_sword',
+      'ex_breaker_spear',
+      'ex_twin_blades',
+      'ex_void_charm'
+    ]
+    for (const defId of defs) {
+      addGearToArmory(armory, player, { defId, quality: 'spirit' })
+    }
+    const core = armory.items.find((it) => it.defId === 'bronze_sword')!
+    assert.equal(setCoreWeapon(armory, core.uid).ok, true)
+    player.settings.opsDisguise = true
+
+    const dps = applyGameAction(
+      player,
+      createInitialCombatState(),
+      { type: 'armory.autoBuildGrid', strategy: 'dps' },
+      0,
+      1000,
+      () => 0.5,
+      armory
+    )
+    assert.equal(dps.ok, true)
+    assert.equal(/[\u4e00-\u9fff]/.test(dps.message ?? ''), false)
+    const dpsGrid = armory.presets[0].gridUids.slice()
+    assert.equal(dpsGrid.length, 9)
+    assert.ok(dpsGrid.every((uid) => uid !== null))
+    assert.equal(dpsGrid.includes(core.uid), false)
+    assert.equal(new Set(dpsGrid).size, 9)
+    const dpsItems = dpsGrid.map((uid) => armory.items.find((it) => it.uid === uid)!)
+    const dpsZones = new Set(dpsItems.map((it) => getGearZone(it.defId)))
+    assert.ok(dpsZones.has('normal') && dpsZones.has('magna') && dpsZones.has('ex'))
+
+    const tank = autoBuildGrid(armory, 'tank')
+    assert.equal(tank.ok, true)
+    const tankItems = armory.presets[0].gridUids
+      .filter((uid): uid is string => Boolean(uid))
+      .map((uid) => armory.items.find((it) => it.uid === uid)!)
+    const tankKinds = new Set(tankItems.map((it) => getGridSkillForGear(it.defId, it.variantId).kind))
+    assert.ok(tankKinds.has('dr') && tankKinds.has('regen') && tankKinds.has('shieldBreak'))
+    assert.equal(armory.presets[0].gridUids.includes(core.uid), false)
+
+    const speed = autoBuildGrid(armory, 'speed')
+    assert.equal(speed.ok, true)
+    const speedItems = armory.presets[0].gridUids
+      .filter((uid): uid is string => Boolean(uid))
+      .map((uid) => armory.items.find((it) => it.uid === uid)!)
+    const speedKinds = new Set(
+      speedItems.map((it) => getGridSkillForGear(it.defId, it.variantId).kind)
+    )
+    assert.ok(speedKinds.has('haste') && speedKinds.has('loot'))
+    assert.equal(/[\u4e00-\u9fff]/.test(speed.opsMessage), false)
+
+    assert.equal(autoBuildGrid(armory, 'nope' as never).ok, false)
+  })
+
+  test('boss mechanics counter builds: shield DR, flame burn, frost chill and star judgment', () => {
+    for (const hint of Object.values(BOSS_MECHANIC_HINTS)) {
+      assert.equal(/[\u4e00-\u9fff]/.test(hint.ops), false)
+      assert.ok(hint.zh.length > 0)
+    }
+    const makeBossPlayer = (withGear: boolean) => {
+      const player = createInitialPlayerState(1000)
+      player.combatSkills.hitpoints.xp = XP_TABLE[80]
+      player.combatSkills.defense.xp = XP_TABLE[80]
+      player.combatSkills.attack.xp = XP_TABLE[1]
+      player.combatSkills.strength.xp = XP_TABLE[1]
+      player.foodSlot = null
+      const armory = createInitialArmoryState()
+      if (withGear) {
+        for (const defId of [
+          'amethyst_armor',
+          'amethyst_shield',
+          'amethyst_helmet',
+          'amethyst_boots',
+          'amethyst_jade'
+        ]) {
+          const it = addGearToArmory(armory, player, { defId, quality: 'common' }).item!
+          player.equipment[getItemDef(it.defId)!.slot!] = makeItemVariant(defId, 'common')
+        }
+      }
+      return { player, armory }
+    }
+    const startBoss = (
+      player: PlayerState,
+      armory: ArmoryState,
+      areaId: string,
+      bossId: string,
+      step: number
+    ) => {
+      const combat = createInitialCombatState()
+      combat.areaId = areaId
+      combat.isDungeon = true
+      combat.waveIndex = 4
+      combat.totalWaves = 5
+      combat.enemy = spawnEnemy(bossId)
+      combat.enemy!.attackIntervalMs = 1000
+      combat.enemy!.attackMs = 999
+      combat.enemy!.step = step
+      player.action = { kind: 'combat', areaId, isDungeon: true }
+      combat.currentHp = computeStats(player, 'attack', 0, armory).maxHp
+      return combat
+    }
+
+    // shield_heavy: 52% shield DR + heavy slam.
+    {
+      const { player, armory } = makeBossPlayer(true)
+      const combat = startBoss(player, armory, 'blood_realm', 'abyss_boss', 1)
+      const shieldRes = tickCombat(player, combat, 10, 0, 1000, () => 0.01, armory)
+      assert.ok(combat.enemy!.shieldBonusDr >= 0.5)
+      assert.ok(shieldRes.logs.some((l) => /shield_up/.test(l.opsText)))
+      combat.enemy!.step = 2
+      combat.enemy!.attackMs = 999
+      combat.currentHp = computeStats(player, 'attack', 0, armory).maxHp
+      const heavyRes = tickCombat(player, combat, 10, 0, 1100, () => 0.01, armory)
+      assert.ok(heavyRes.logs.some((l) => /burst_hit/.test(l.opsText)))
+      assert.ok(combat.currentHp < computeStats(player, 'attack', 0, armory).maxHp)
+    }
+
+    // flame_burst: heavy hit applies burn DoT; shield absorbs it.
+    {
+      const { player, armory } = makeBossPlayer(true)
+      const combat = startBoss(player, armory, 'sky_furnace', 'sky_furnace_boss', 2)
+      tickCombat(player, combat, 10, 0, 1000, () => 0.01, armory)
+      assert.ok(combat.bossBurnMs > 0)
+      assert.ok(combat.bossBurnDps > 0)
+      combat.enemy!.attackIntervalMs = 999_999
+      combat.enemy!.attackMs = 0
+      const hpBefore = combat.currentHp
+      const burnRes = tickCombat(player, combat, 1000, 0, 2000, () => 0.01, armory)
+      assert.ok(combat.currentHp < hpBefore)
+      assert.ok(burnRes.logs.some((l) => /flame_burn/.test(l.opsText)))
+      combat.shieldHp = 9999
+      const hpBeforeShield = combat.currentHp
+      combat.bossBurnMs = 3000
+      combat.bossBurnDps = 50
+      tickCombat(player, combat, 1000, 0, 4000, () => 0.01, armory)
+      assert.equal(combat.currentHp, hpBeforeShield)
+      assert.ok(combat.shieldHp < 9999)
+    }
+
+    // frost_prison: applies chill slow (burst chain/guardians are not slowed).
+    {
+      const { player, armory } = makeBossPlayer(true)
+      const combat = startBoss(player, armory, 'frost_abyss', 'frost_abyss_boss', 2)
+      const res = tickCombat(player, combat, 10, 0, 1000, () => 0.01, armory)
+      assert.ok(combat.playerChillMs > 0)
+      assert.ok(res.logs.some((l) => /burst_hit/.test(l.opsText)))
+      combat.enemy!.attackIntervalMs = 999_999
+      combat.enemy!.attackMs = 0
+      combat.playerAttackMs = 2300
+      combat.waveElapsedMs = 0
+      const slowRes = tickCombat(player, combat, 200, 0, 2000, () => 0.01, armory)
+      assert.equal(slowRes.logs.some((l) => /^hit /.test(l.opsText) || /^crit /.test(l.opsText)), false)
+      const resumeRes = tickCombat(player, combat, 1000, 0, 3000, () => 0.01, armory)
+      assert.ok(resumeRes.logs.some((l) => /^hit /.test(l.opsText) || /^crit /.test(l.opsText)))
+    }
+
+    // star_shield: judgment slam punishes low DR and rewards high DR.
+    {
+      const low = makeBossPlayer(false)
+      const lowCombat = startBoss(low.player, low.armory, 'astral_domain', 'astral_domain_boss', 2)
+      const lowMax = computeStats(low.player, 'attack', 0, low.armory).maxHp
+      tickCombat(low.player, lowCombat, 10, 0, 1000, () => 0.01, low.armory)
+      const lowLoss = lowMax - lowCombat.currentHp
+
+      const high = makeBossPlayer(true)
+      const highCombat = startBoss(high.player, high.armory, 'astral_domain', 'astral_domain_boss', 2)
+      const highMax = computeStats(high.player, 'attack', 0, high.armory).maxHp
+      tickCombat(high.player, highCombat, 10, 0, 1000, () => 0.01, high.armory)
+      const highLoss = highMax - highCombat.currentHp
+      assert.ok(lowLoss > 0)
+      assert.ok(highLoss > 0)
+      assert.ok(lowLoss > highLoss, `lowDR loss ${lowLoss} should exceed highDR loss ${highLoss}`)
+    }
+  })
+})
+
+describe('Offline combat settlement: cap, food guard, low power & dungeon clears', () => {
+  const makeStrongOffline = (
+    now: number,
+    areaId: string,
+    isDungeon: boolean,
+    foodQty: number
+  ) => {
+    const player = createInitialPlayerState(now)
+    for (const key of ['attack', 'strength', 'defense', 'hitpoints'] as const) {
+      player.combatSkills[key].xp = XP_TABLE[80]
+    }
+    player.action = { kind: 'combat', areaId, isDungeon }
+    player.foodSlot = 'kun_feast'
+    player.inventory.kun_feast = foodQty
+    player.settings.autoSalvageTier = 'spirit'
+    const armory = createInitialArmoryState()
+    for (const defId of [
+      'amethyst_sword',
+      'amethyst_armor',
+      'amethyst_shield',
+      'amethyst_helmet',
+      'amethyst_boots',
+      'amethyst_jade'
+    ]) {
+      addGearToArmory(armory, player, { defId, quality: 'immortal' })
+    }
+    equipBestGear(armory, player)
+    const combat = createInitialCombatState()
+    combat.areaId = areaId
+    combat.isDungeon = isDungeon
+    return { player, combat, armory }
+  }
+
+  test('12h cap settles xp/gold/materials/gear with auto-salvage deterministically', () => {
+    const a = makeStrongOffline(0, 'forest', false, 3000)
+    const reportA = applyOfflineProgress(
+      a.player,
+      20 * 60 * 60 * 1000,
+      a.combat,
+      a.armory,
+      createSeededRng({ rngSeed: 7 })
+    )
+    assert.ok(reportA)
+    assert.equal(reportA.cappedMs, MAX_OFFLINE_MS)
+    assert.equal(reportA.elapsedMs, 20 * 60 * 60 * 1000)
+    assert.ok((reportA.combatKills ?? 0) > 100)
+    assert.ok((reportA.combatXpGained ?? 0) > 0)
+    assert.ok((reportA.stonesGained ?? 0) > 0)
+    assert.ok((reportA.gearFound ?? 0) > 0)
+    assert.ok((reportA.gearAutoSalvaged ?? 0) > 0)
+    assert.equal(reportA.dungeonClears, 0)
+    assert.equal(reportA.combatStoppedReason, null)
+    assert.ok(a.player.spiritStones > 50)
+    assert.ok(a.player.combatSkills.attack.xp > XP_TABLE[80])
+    assert.ok((a.player.inventory.kun_feast ?? 0) <= 3000)
+
+    const b = makeStrongOffline(0, 'forest', false, 3000)
+    const reportB = applyOfflineProgress(
+      b.player,
+      18 * 60 * 60 * 1000,
+      b.combat,
+      b.armory,
+      createSeededRng({ rngSeed: 7 })
+    )
+    assert.ok(reportB)
+    assert.equal(reportB.cappedMs, MAX_OFFLINE_MS)
+    assert.equal(reportB.combatKills, reportA.combatKills)
+    assert.equal(reportB.gearFound, reportA.gearFound)
+    assert.deepEqual(reportB.itemsGained, reportA.itemsGained)
+    assert.equal(b.player.spiritStones, a.player.spiritStones)
+  })
+
+  test('food stock trims kills, never goes negative and stops combat in idle', () => {
+    const player = createInitialPlayerState(0)
+    for (const key of ['attack', 'strength', 'defense', 'hitpoints'] as const) {
+      player.combatSkills[key].xp = XP_TABLE[30]
+    }
+    player.action = { kind: 'combat', areaId: 'forest', isDungeon: false }
+    player.foodSlot = 'spirit_fruit_cake'
+    player.inventory.spirit_fruit_cake = 20
+    const armory = createInitialArmoryState()
+    for (const defId of [
+      'amethyst_sword',
+      'amethyst_armor',
+      'amethyst_shield',
+      'amethyst_helmet',
+      'amethyst_boots',
+      'amethyst_jade'
+    ]) {
+      addGearToArmory(armory, player, { defId, quality: 'common' })
+    }
+    equipBestGear(armory, player)
+    const combat = createInitialCombatState()
+    combat.areaId = 'forest'
+    combat.isDungeon = false
+    const report = applyOfflineProgress(
+      player,
+      12 * 60 * 60 * 1000,
+      combat,
+      armory,
+      createSeededRng({ rngSeed: 3 })
+    )
+    assert.ok(report)
+    assert.equal(report.combatStoppedReason, 'out_of_food')
+    assert.equal(player.action.kind, 'idle')
+    assert.ok((report.combatKills ?? 0) > 0)
+    assert.ok((player.inventory.spirit_fruit_cake ?? 0) >= 0)
+    assert.ok((player.inventory.spirit_fruit_cake ?? 0) < 20)
+  })
+
+  test('low power or unfeedable one-shot returns 0 kills with no free rewards', () => {
+    const oneShot = createInitialPlayerState(0)
+    oneShot.action = { kind: 'combat', areaId: 'blood_realm', isDungeon: true }
+    oneShot.foodSlot = null
+    const combat1 = createInitialCombatState()
+    combat1.areaId = 'blood_realm'
+    combat1.isDungeon = true
+    const armory1 = createInitialArmoryState()
+    const report1 = applyOfflineProgress(
+      oneShot,
+      3 * 60 * 60 * 1000,
+      combat1,
+      armory1,
+      createSeededRng({ rngSeed: 1 })
+    )
+    assert.ok(report1)
+    assert.equal(report1.combatStoppedReason, 'low_power')
+    assert.equal(report1.combatKills, 0)
+    assert.equal(report1.dungeonClears, 0)
+    assert.equal(report1.combatXpGained, 0)
+    assert.equal(report1.stonesGained, 0)
+    assert.equal(report1.gearFound, 0)
+    assert.equal(report1.gearAutoSalvaged, 0)
+    assert.equal(oneShot.spiritStones, 50)
+    assert.equal(armory1.items.length, 0)
+    assert.equal(oneShot.action.kind, 'idle')
+    assert.equal(combat1.pendingChests.length, 0)
+
+    const slow = createInitialPlayerState(0)
+    slow.action = { kind: 'combat', areaId: 'astral_domain', isDungeon: true }
+    slow.foodSlot = 'kun_feast'
+    slow.inventory.kun_feast = 100
+    const combat2 = createInitialCombatState()
+    combat2.areaId = 'astral_domain'
+    combat2.isDungeon = true
+    const armory2 = createInitialArmoryState()
+    const report2 = applyOfflineProgress(
+      slow,
+      3 * 60 * 60 * 1000,
+      combat2,
+      armory2,
+      createSeededRng({ rngSeed: 1 })
+    )
+    assert.ok(report2)
+    assert.equal(report2.combatStoppedReason, 'low_power')
+    assert.equal(report2.combatKills, 0)
+    assert.equal(report2.combatXpGained, 0)
+    assert.equal(slow.action.kind, 'idle')
+  })
+
+  test('dungeon offline awards complete 5-wave clears, chests and star dust only', () => {
+    const setup = makeStrongOffline(0, 'blood_realm', true, 5000)
+    const report = applyOfflineProgress(
+      setup.player,
+      8 * 60 * 60 * 1000,
+      setup.combat,
+      setup.armory,
+      createSeededRng({ rngSeed: 5 })
+    )
+    assert.ok(report)
+    assert.equal(report.combatAreaId, 'blood_realm')
+    assert.ok((report.dungeonClears ?? 0) > 0)
+    assert.equal(report.combatKills, (report.dungeonClears ?? 0) * 5)
+    assert.equal(setup.player.dungeonClears, report.dungeonClears)
+    assert.ok(setup.combat.pendingChests.length > 0)
+    assert.ok(setup.combat.pendingChests.length <= 100)
+    assert.ok(setup.player.sourceCrystals > 0)
   })
 })
 

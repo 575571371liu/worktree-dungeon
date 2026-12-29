@@ -253,6 +253,20 @@ export let QUALITIES = {
   immortal: { label: '史诗', ops: 't3' }
 }
 
+export let FORGE_QUALITY_COSTS = {
+  bronze: {},
+  iron: {},
+  amethyst: {}
+}
+
+export let FORGE_TEMPER_COSTS = {
+  bronze: [],
+  iron: [],
+  amethyst: []
+}
+
+export let BOSS_READINESS = {}
+
 export let AUX_VARIANTS = [
   { itemId: 'spirit_gem', kind: 'dr', itemName: '原石宝石', itemOps: 'aux_gem', skillZh: '防护', skillOps: 'dr' },
   { itemId: 'iron_ore', kind: 'atk', itemName: '铁矿', itemOps: 'raw_iron', skillZh: '攻击', skillOps: 'atk' },
@@ -331,6 +345,9 @@ export function applyCatalog(remote) {
   if (remote.areas) AREAS = remote.areas
   if (remote.poolCaps) POOL_CAPS = remote.poolCaps
   if (remote.qualities) QUALITIES = remote.qualities
+  if (remote.forgeQualityCosts) FORGE_QUALITY_COSTS = remote.forgeQualityCosts
+  if (remote.forgeTemperCosts) FORGE_TEMPER_COSTS = remote.forgeTemperCosts
+  if (remote.bossReadiness) BOSS_READINESS = remote.bossReadiness
   if (remote.auxVariants) AUX_VARIANTS = remote.auxVariants
   if (remote.gridSkills) GRID_SKILLS = remote.gridSkills
   if (remote.gridZones) GRID_ZONES = remote.gridZones

@@ -4,6 +4,8 @@ export type CombatSkillId = 'attack' | 'strength' | 'defense' | 'hitpoints'
 export type CombatStyle = 'attack' | 'strength' | 'defense'
 export type EquipSlot = 'weapon' | 'armor' | 'shield' | 'accessory' | 'helmet' | 'boots'
 export type UiMode = 'work' | 'leisure'
+export type AutoSalvageTier = 'off' | 'common' | 'spirit'
+export type AutoGridStrategy = 'dps' | 'tank' | 'speed'
 export type ChestKind = 'focus' | 'dungeon'
 export type QualityTier = 'common' | 'spirit' | 'treasure' | 'immortal'
 export type ChestTier = 'blue' | 'purple' | 'gold'
@@ -64,6 +66,14 @@ export type OfflineReport = {
   itemsConsumed: Record<string, number>
   farmProgressGained: number
   farmReadyCount: number
+  combatAreaId?: string | null
+  combatKills?: number
+  dungeonClears?: number
+  combatXpGained?: number
+  stonesGained?: number
+  gearFound?: number
+  gearAutoSalvaged?: number
+  combatStoppedReason?: 'low_power' | 'out_of_food' | null
   at: number
 }
 
@@ -84,6 +94,7 @@ export type PlayerSettings = {
   autoEatTarget: number // default 0.60 (60% max HP)
   uiMode: UiMode // M1 always renders 'work', reserved for M2 'leisure'
   waitForChain: boolean // M3: hold full burst up to 3s to form a 2s chain
+  autoSalvageTier: AutoSalvageTier // 'off' | 'common' | 'spirit'
 }
 
 export type ActivePotion = {
@@ -174,6 +185,9 @@ export type CombatState = {
   guardianCharge: number
   guardianSummons: number
   shieldHp: number
+  playerChillMs: number
+  bossBurnMs: number
+  bossBurnDps: number
   tribulationLayer: number
   tribulationAffixes: string[]
 }
@@ -415,10 +429,15 @@ export type GameAction =
   | { type: 'armory.setCore'; uid: string | null }
   | { type: 'armory.setGridSlot'; slotIndex: number; uid: string | null }
   | { type: 'armory.switchPreset'; index: 0 | 1 | 2 }
-  | { type: 'armory.temper'; targetUid: string; fodderUid?: string }
+  | { type: 'armory.temper'; targetUid: string; fodderUid?: string; useMaterials?: boolean }
   | { type: 'armory.upgradeSkill'; targetUid: string; useRuneStones?: boolean; fodderUid?: string }
+  | { type: 'armory.upgradeQuality'; uid: string }
+  | { type: 'armory.reforgeVariant'; uid: string; auxItemId: string | null }
   | { type: 'armory.salvage'; uid: string }
   | { type: 'armory.wear'; uid: string }
+  | { type: 'armory.equipBest' }
+  | { type: 'armory.equipSlot'; slot: EquipSlot; uid: string | null }
+  | { type: 'armory.autoBuildGrid'; strategy: AutoGridStrategy }
   | { type: 'nurture.advance'; uid: string }
   | { type: 'nurture.setElement'; uid: string; element: ElementType | null }
   | { type: 'ascension.ascend'; path: AscensionPath }

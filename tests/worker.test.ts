@@ -1,6 +1,11 @@
 import { assert, describe, mockHost, mountWorker, test } from 'orca/testing'
 import * as main from '../src/worker/main'
-import { addGearToArmory, ARMORY_CAPACITY, createInitialArmoryState } from '../src/engine/armory'
+import {
+  addGearToArmory,
+  ARMORY_CAPACITY,
+  createInitialArmoryState,
+  equipBestGear
+} from '../src/engine/armory'
 import {
   createArchiveKin,
   recruitKin,
@@ -100,6 +105,7 @@ describe('Stage 3 M2b migrations, save.import & byte budgets', () => {
     assert.deepEqual(loaded.player.techniques, [])
     assert.equal(loaded.player.daoHeart, 0)
     assert.equal(loaded.player.spiritPower, 0)
+    assert.equal(loaded.player.settings.autoSalvageTier, 'off')
   })
 
   test('valid save.import normalizes memory, flushes immediately, broadcasts state.sync and updates status bar', async () => {
@@ -253,6 +259,13 @@ describe('Stage 3 M2b migrations, save.import & byte budgets', () => {
       variantId: null
     }))
     invalidInputs.push(tooManyArmory)
+
+    const badSalvageTier = clone()
+    ;(badSalvageTier.player as Record<string, unknown>).settings = {
+      ...((badSalvageTier.player as Record<string, unknown>).settings as Record<string, unknown>),
+      autoSalvageTier: 'immortal'
+    }
+    invalidInputs.push(badSalvageTier)
 
     for (const input of invalidInputs) {
       const res = (await worker.request('save.import', input)) as {
@@ -1116,6 +1129,188 @@ describe('Stage 5 M4 telemetry, compact nurture persistence, migration & byte bu
     )
     assert.ok(snapBytes < 32 * 1024, `M4 state.sync too large: ${snapBytes}B`)
     assert.ok(playerBytes < 16 * 1024, `M4 player:v1 too large: ${playerBytes}B`)
+    assert.deepEqual(worker.refusals, [])
+  })
+})
+
+describe('Core loop worker integration: offline combat, migrations & forge catalog', () => {
+  test('old saves migrate autoSalvageTier to off and preserve valid values', async () => {
+    const baseSettings = {
+      opsDisguise: false,
+      autoEatThreshold: 0.4,
+      autoEatTarget: 0.6,
+      uiMode: 'work',
+      waitForChain: false
+    }
+    const legacy = {
+      schemaVersion: 1,
+      settings: baseSettings
+    }
+    const loaded = await loadAllShards(
+      makeMemoryStorage({ [KEY_PLAYER]: legacy as never }).storage as never,
+      5000
+    )
+    assert.equal(loaded.player.settings.autoSalvageTier, 'off')
+    assert.equal(loaded.playerMigrated, true)
+
+    const valid = {
+      schemaVersion: 1,
+      settings: { ...baseSettings, autoSalvageTier: 'spirit' }
+    }
+    const loadedValid = await loadAllShards(
+      makeMemoryStorage({ [KEY_PLAYER]: valid as never }).storage as never,
+      5000
+    )
+    assert.equal(loadedValid.player.settings.autoSalvageTier, 'spirit')
+
+    const bad = {
+      schemaVersion: 1,
+      settings: { ...baseSettings, autoSalvageTier: 'immortal' }
+    }
+    const loadedBad = await loadAllShards(
+      makeMemoryStorage({ [KEY_PLAYER]: bad as never }).storage as never,
+      5000
+    )
+    assert.equal(loadedBad.player.settings.autoSalvageTier, 'off')
+  })
+
+  test('catalog exposes forge costs, gear metal tiers and boss readiness (ops-clean)', async () => {
+    const host = mockHost({
+      results: {
+        'workspace.list': { workspaces: [], truncated: false },
+        'statusBar.update': { ok: true }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    const catalog = (await worker.request('catalog.get')) as {
+      items: Record<string, { cat: string; metal?: string }>
+      qualities: Record<string, { mult: number; dr: number }>
+      forgeQualityCosts: Record<
+        string,
+        Record<string, { gold: number; materials: Record<string, number> }>
+      >
+      forgeTemperCosts: Record<
+        string,
+        ({ gold: number; materials: Record<string, number> } | null)[]
+      >
+      bossReadiness: Record<
+        string,
+        {
+          name: string
+          ops: string
+          heavyMul: number
+          mechanic: string
+          areaId: string | null
+          hintZh: string
+          hintOps: string
+        }
+      >
+    }
+    assert.equal(catalog.items.iron_sword.metal, 'iron')
+    assert.equal(catalog.items.amethyst_sword.metal, 'amethyst')
+    assert.ok(catalog.qualities.immortal.mult > 1)
+    assert.ok(catalog.qualities.immortal.dr > 0)
+    assert.ok(catalog.forgeQualityCosts.iron.spirit.gold > 0)
+    assert.ok(catalog.forgeQualityCosts.amethyst.immortal.materials.amethyst_shard > 0)
+    assert.ok(catalog.forgeQualityCosts.amethyst.immortal.materials.star_dust > 0)
+    assert.equal(catalog.forgeTemperCosts.iron.length, 4)
+    assert.ok(catalog.forgeTemperCosts.iron[3]!.materials.amethyst_shard > 0)
+    const bosses = Object.values(catalog.bossReadiness)
+    assert.equal(bosses.length, 4)
+    const cjk = /[\u4e00-\u9fff]/
+    for (const boss of bosses) {
+      assert.ok(boss.heavyMul >= 1.7)
+      assert.ok(boss.hintZh.length > 0)
+      assert.equal(cjk.test(boss.ops), false)
+      assert.equal(cjk.test(boss.hintOps), false)
+      assert.ok(boss.areaId)
+    }
+    await worker.deactivate()
+    assert.deepEqual(worker.refusals, [])
+  })
+
+  test('worker init settles offline combat with deterministic PRNG and auto-salvage', async () => {
+    const now = Date.now()
+    const player = createInitialPlayerState(now - 3 * 60 * 60 * 1000)
+    for (const key of ['attack', 'strength', 'defense', 'hitpoints'] as const) {
+      player.combatSkills[key].xp = 1_000_000_000
+    }
+    player.action = { kind: 'combat', areaId: 'forest', isDungeon: false }
+    player.foodSlot = 'kun_feast'
+    player.inventory.kun_feast = 3000
+    player.settings.autoSalvageTier = 'spirit'
+    player.lastSavedAt = now - 3 * 60 * 60 * 1000
+    const combat = createInitialCombatState()
+    combat.areaId = 'forest'
+    combat.isDungeon = false
+    const armory = createInitialArmoryState()
+    equipBestGear(armory, player)
+
+    const host = mockHost({
+      storage: {
+        [KEY_PLAYER]: player as never,
+        [KEY_COMBAT]: combat as never,
+        [KEY_ARMORY]: armory as never
+      },
+      results: {
+        'workspace.list': { workspaces: [], truncated: false },
+        'statusBar.update': { ok: true }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    const snap = (await worker.request('state.get')) as {
+      player: {
+        lastOfflineReport: {
+          combatAreaId?: string | null
+          combatKills?: number
+          combatXpGained?: number
+          stonesGained?: number
+          gearFound?: number
+          gearAutoSalvaged?: number
+        } | null
+      }
+    }
+    const report = snap.player.lastOfflineReport
+    assert.ok(report)
+    assert.equal(report.combatAreaId, 'forest')
+    assert.ok((report.combatKills ?? 0) > 0)
+    assert.ok((report.combatXpGained ?? 0) > 0)
+    assert.ok((report.stonesGained ?? 0) > 0)
+    assert.ok((report.gearFound ?? 0) > 0)
+    assert.ok((report.gearAutoSalvaged ?? 0) > 0)
+    await worker.deactivate()
+    assert.deepEqual(worker.refusals, [])
+  })
+
+  test('worker new actions remain opsDisguise-clean', async () => {
+    const host = mockHost({
+      storage: {},
+      results: {
+        'workspace.list': { workspaces: [], truncated: false },
+        'statusBar.update': { ok: true }
+      }
+    })
+    const worker = await mountWorker(main, { host })
+    const setOps = (await worker.request('game.action', {
+      type: 'settings.update',
+      patch: { opsDisguise: true, autoSalvageTier: 'common' }
+    })) as { ok: boolean; snapshot: { player: { settings: { autoSalvageTier: string } } } }
+    assert.equal(setOps.ok, true)
+    assert.equal(setOps.snapshot.player.settings.autoSalvageTier, 'common')
+
+    const equipped = (await worker.request('game.action', {
+      type: 'armory.equipBest'
+    })) as { ok: boolean; message?: string }
+    assert.equal(equipped.ok, true)
+    assert.equal(/[\u4e00-\u9fff]/.test(equipped.message ?? ''), false)
+
+    const autoGrid = (await worker.request('game.action', {
+      type: 'armory.autoBuildGrid',
+      strategy: 'tank'
+    })) as { ok: boolean; message?: string }
+    assert.equal(autoGrid.ok, true)
+    assert.equal(/[\u4e00-\u9fff]/.test(autoGrid.message ?? ''), false)
+    await worker.deactivate()
     assert.deepEqual(worker.refusals, [])
   })
 })
