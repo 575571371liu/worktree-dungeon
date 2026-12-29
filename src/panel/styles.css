@@ -536,14 +536,88 @@ button.skill-chip:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 2px;
   width: 100%;
   font-size: 10px;
   color: var(--muted);
 }
 
+.wgrid-top-r {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
 .wgrid-el {
   font-weight: 700;
   color: var(--fg);
+}
+
+.rar-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.rar-tag.rar-ssr {
+  color: #8f6214;
+  border-color: rgba(180, 130, 30, 0.45);
+  background: rgba(180, 130, 30, 0.10);
+}
+
+.rar-tag.rar-sr {
+  color: #335e8f;
+  border-color: rgba(59, 110, 165, 0.42);
+  background: rgba(59, 110, 165, 0.10);
+}
+
+.rar-tag.rar-r {
+  color: var(--muted);
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+html.dark .rar-tag.rar-ssr {
+  color: #d4a84f;
+  border-color: rgba(212, 168, 79, 0.42);
+  background: rgba(212, 168, 79, 0.12);
+}
+
+html.dark .rar-tag.rar-sr {
+  color: #77a6d9;
+  border-color: rgba(119, 166, 217, 0.38);
+  background: rgba(119, 166, 217, 0.11);
+}
+
+body.ops-mode .rar-tag {
+  color: var(--muted) !important;
+  border-color: var(--border) !important;
+  background: var(--surface) !important;
+}
+
+.wgrid-top .rar-tag {
+  padding: 0 3px;
+  font-size: 8.5px;
+  line-height: 1.3;
+}
+
+.wgrid-series {
+  width: 100%;
+  font-size: 9.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wgrid-ico {
@@ -998,12 +1072,14 @@ textarea.inp {
   color: var(--muted);
 }
 
-.weapon-scroll {
-  max-height: 180px;
+.weapon-scroll,
+.weapon-list {
+  max-height: 220px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  padding-right: 2px;
 }
 
 .weapon-btn {
@@ -1012,6 +1088,7 @@ textarea.inp {
   align-items: center;
   gap: 6px;
   width: 100%;
+  flex-shrink: 0;
   text-align: left;
   padding: 5px 6px;
   background: var(--surface-2);
@@ -1020,6 +1097,39 @@ textarea.inp {
   border-radius: 4px;
   cursor: pointer;
   font-size: 11px;
+}
+
+.weapon-btn-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.weapon-btn-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.weapon-btn-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.weapon-btn-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  width: 100%;
 }
 
 .weapon-btn.selected {

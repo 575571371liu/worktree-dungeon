@@ -685,14 +685,19 @@ function renderGridTab() {
     }
     const [, defId, star, slv] = w
     const kindTxt = weaponKindLabel(def.kind)
+    const seriesTxt = weaponSeriesLabel(def.series)
+    const rar = (def.rarity || 'r').toLowerCase()
+    const statTxt = formatWeaponStats(def.stats, ops)
+    const tip = `[${rar.toUpperCase()} · ${seriesTxt}] ${weaponLabel(defId)} ${star}★ SLv${slv} · ${t('攻', 'ATK')}${def.attack}${statTxt && statTxt !== '-' ? ` · ${statTxt}` : ''}`
     return `
-      <button class="wgrid-tile ${isMain ? 'wgrid-main' : ''} ${elCls} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}" title="${esc(`${weaponLabel(defId)} ${star}★ SLv${slv}`)}">
+      <button class="wgrid-tile ${isMain ? 'wgrid-main' : ''} ${elCls} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}" title="${esc(tip)}">
         <div class="wgrid-top">
           <span class="mono">${esc(badgeText)}</span>
-          <span class="wgrid-el">${esc(elementLabel(def.element))}</span>
+          <span class="wgrid-top-r"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="wgrid-el">${esc(elementLabel(def.element))}</span></span>
         </div>
         <div class="wgrid-ico">${spriteHtml(`assets/weapons/${def.id}.png`, 'sprite-weapon')}<span>${esc(kindTxt)}</span></div>
         <div class="wgrid-name">${esc(weaponLabel(defId))}</div>
+        <div class="wgrid-series">${esc(seriesTxt)}</div>
         <div class="wgrid-meta mono">${star}★ Lv${slv}</div>
       </button>`
   }
@@ -714,11 +719,12 @@ function renderGridTab() {
       return true
     })
 
+    const rarityRank = { ssr: 3, sr: 2, r: 1 }
     const grouped = groupWeapons(candidates, null).sort((a, b) => {
       const da = byId(catalog?.weapons, a.rep[1])
       const db = byId(catalog?.weapons, b.rep[1])
-      const scoreA = (a.rep[0] === currentUid ? 1e9 : 0) + (a.rep[2] * 1000) + (a.rep[3] * 20) + (da?.attack || 0)
-      const scoreB = (b.rep[0] === currentUid ? 1e9 : 0) + (b.rep[2] * 1000) + (b.rep[3] * 20) + (db?.attack || 0)
+      const scoreA = (a.rep[0] === currentUid ? 1e9 : 0) + ((rarityRank[da?.rarity] || 0) * 100000) + (a.rep[2] * 1000) + (a.rep[3] * 20) + (da?.attack || 0)
+      const scoreB = (b.rep[0] === currentUid ? 1e9 : 0) + ((rarityRank[db?.rarity] || 0) * 100000) + (b.rep[2] * 1000) + (b.rep[3] * 20) + (db?.attack || 0)
       return scoreB - scoreA
     })
 
@@ -736,12 +742,18 @@ function renderGridTab() {
           const [uid, defId, star, slv] = grp.rep
           const def = byId(catalog?.weapons, defId)
           const isCur = grp.uids.includes(currentUid)
+          const rar = (def?.rarity || 'r').toLowerCase()
+          const seriesTxt = def ? weaponSeriesLabel(def.series) : '-'
           const statTxt = def ? formatWeaponStats(def.stats, ops) : ''
+          const subLine = `${seriesTxt} · ${t('攻', 'ATK')}${def?.attack || 0}${statTxt && statTxt !== '-' ? ` · ${statTxt}` : ''}`
           return `
-            <button class="weapon-btn ${isCur ? 'selected' : ''}" data-act="pick-grid-weapon" data-uid="${esc(uid)}">
-              <span class="ellipsis"><strong>[${esc(elementLabel(def?.element))}·${esc(weaponKindLabel(def?.kind))}]</strong> ${esc(weaponLabel(defId))}${grp.count > 1 ? ` <span class="badge mono">×${grp.count}</span>` : ''}</span>
-              <span class="mono muted nowrap">${star}★ Lv${slv}${isCur ? ` · ${t('当前', 'Cur')}` : ''}</span>
-            </button>${statTxt ? '' : ''}`
+            <button class="weapon-btn weapon-btn-col ${isCur ? 'selected' : ''}" data-act="pick-grid-weapon" data-uid="${esc(uid)}">
+              <div class="weapon-btn-top">
+                <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(def?.element))}·${esc(weaponKindLabel(def?.kind))}]</strong> ${esc(weaponLabel(defId))}${grp.count > 1 ? ` <span class="badge mono">×${grp.count}</span>` : ''}</span></span>
+                <span class="mono muted nowrap">${star}★ Lv${slv}${isCur ? ` · ${t('当前', 'Cur')}` : ''}</span>
+              </div>
+              <div class="weapon-btn-sub">${esc(subLine)}</div>
+            </button>`
         }).join('')
       : `<div class="muted" style="padding:6px">${t('没有可装配的武器。', 'No eligible weapons.')}</div>`
 
@@ -755,7 +767,7 @@ function renderGridTab() {
           </div>
         </div>
         <div class="row" style="margin-bottom:6px;gap:3px">${elemBtns}</div>
-        <div class="weapon-list" style="max-height:170px">${rowsHtml}</div>
+        <div class="weapon-list">${rowsHtml}</div>
       </div>`
   })()
 
@@ -915,10 +927,11 @@ function renderForgeTab() {
         .map(([m, qty]) => `${matLabel(m, ops)} ${p.materials?.[m] || 0}/${qty}`)
         .join(' · ')
       const statTxt = formatWeaponStats(w.stats, ops)
+      const rar = (w.rarity || 'r').toLowerCase()
       return `
         <div class="craft-row">
           <div class="row-between">
-            <span class="ellipsis"><strong>[${esc(elementLabel(w.element))}·${esc(weaponSeriesLabel(w.series))}] ${esc(labelOf(w, ops, w.id))}</strong></span>
+            <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(w.element))}·${esc(weaponSeriesLabel(w.series))}] ${esc(labelOf(w, ops, w.id))}</strong></span></span>
             <span class="mono muted nowrap">S${rec.stage} · ${t('攻', 'ATK')}${w.attack}</span>
           </div>
           <div class="muted ellipsis">${esc(statTxt)}</div>
@@ -961,11 +974,12 @@ function renderForgeTab() {
           const [uid, defId, star, slv, awakeType, awakeLv] = grp.rep
           const def = byId(catalog?.weapons, defId)
           const isSel = sel && grp.uids.includes(sel[0])
+          const rar = (def?.rarity || 'r').toLowerCase()
           const badge = grp.isEq ? ` [${t('装', 'EQ')}]` : grp.count > 1 ? ` ×${grp.count}` : ''
           const tag = def ? `[${elementLabel(def.element)}·${weaponSeriesLabel(def.series)}] ` : ''
           const awakeTxt = awakeType ? ` ${awakeType}:${awakeLv}` : ''
           return `<button class="weapon-btn ${isSel ? 'selected' : ''}" data-act="select-weapon" data-uid="${esc(uid)}">
-            <span class="ellipsis">${esc(tag + weaponLabel(defId))}${esc(badge)}</span>
+            <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="ellipsis">${esc(tag + weaponLabel(defId))}${esc(badge)}</span></span>
             <span class="mono muted nowrap">${star}★ SLv${slv}${esc(awakeTxt)}</span>
           </button>`
         }).join('')
@@ -996,10 +1010,11 @@ function renderForgeTab() {
               </div>`
             : `<div class="muted" style="margin-top:6px">${t('仅终末系列可镶嵌槽2/槽3词条。', 'Only ultimate series supports slot 2/3 modules.')}</div>`
           const statSummary = formatWeaponStats(selDef.stats, ops)
+          const selRar = (selDef.rarity || 'r').toLowerCase()
           return `
             <div class="card">
               <div class="card-title">
-                <span class="ellipsis">[${esc(elementLabel(selDef.element))}·${esc(weaponSeriesLabel(selDef.series))}] ${esc(labelOf(selDef, ops, selDef.id))}</span>
+                <span class="weapon-btn-main"><span class="rar-tag rar-${esc(selRar)} mono">${esc(selRar.toUpperCase())}</span><span class="ellipsis">[${esc(elementLabel(selDef.element))}·${esc(weaponSeriesLabel(selDef.series))}] ${esc(labelOf(selDef, ops, selDef.id))}</span></span>
                 <span class="mono nowrap">${star}★ · SLv${slv}/20</span>
               </div>
               <div class="stat-summary">${esc(statSummary)}</div>
