@@ -109,3 +109,51 @@ export function renderPips(current, max) {
   const m = Math.max(0, Number(max) || 0)
   return '●'.repeat(c) + '○'.repeat(Math.max(0, m - c))
 }
+
+export const SERIES_FALLBACK = {
+  lord1: { zh: '初阶领主', ops: 'Lord T1' },
+  dragonkin: { zh: '龙裔', ops: 'Dragonkin' },
+  seraphic: { zh: '克制神器', ops: 'Bane' },
+  lord2: { zh: '高阶领主', ops: 'Lord T2' },
+  ancient_dragon: { zh: '古龙共鸣', ops: 'Ancient' },
+  relic: { zh: '遗物', ops: 'Relic' },
+  primal: { zh: '传说', ops: 'Legend' },
+  lord3: { zh: '觉醒领主', ops: 'Lord T3' },
+  ultimate: { zh: '终末核心', ops: 'Ultimate' },
+  type_boost: { zh: '类型特化', ops: 'Type' },
+  mastery_relic: { zh: '武器精通', ops: 'Mastery' }
+}
+
+export function seriesLabel(seriesId, catalogSeries, opsMode) {
+  const found = Array.isArray(catalogSeries) ? catalogSeries.find((s) => s.id === seriesId) : null
+  if (found) return opsMode ? found.opsName : found.name
+  const fb = SERIES_FALLBACK[seriesId]
+  if (fb) return opsMode ? fb.ops : fb.zh
+  return seriesId
+}
+
+export function formatWeaponStats(stats, opsMode) {
+  if (!stats || typeof stats !== 'object') return '-'
+  const parts = []
+  const addPct = (val, zh, ops) => {
+    if (val) parts.push(`${opsMode ? ops : zh}+${Math.round(val * 100)}%`)
+  }
+  addPct(stats.normal, '常规', 'Norm')
+  addPct(stats.lord, '领主', 'Lord')
+  addPct(stats.relic, '遗物', 'Relic')
+  addPct(stats.highHp, '满血', 'HiHP')
+  addPct(stats.lowHp, '残血', 'LoHP')
+  addPct(stats.lowHpDefense, '残防', 'LoDef')
+  addPct(stats.elemental, '属性', 'Elem')
+  addPct(stats.perTurn, '递增', 'Turn')
+  addPct(stats.crit, '暴击', 'Crit')
+  addPct(stats.hp, '生命', 'HP')
+  addPct(stats.cap, '上限', 'Cap')
+  addPct(stats.double, '二连', 'DA')
+  addPct(stats.triple, '三连', 'TA')
+  addPct(stats.echo, '追伤', 'Echo')
+  addPct(stats.lordAmplify, '领主放大', 'LAmp')
+  if (stats.trueDamage) parts.push(`${opsMode ? 'True' : '真伤'}+${stats.trueDamage}`)
+  if (stats.seraphic) parts.push(`${opsMode ? 'Bane x1.23' : '克制×1.23'}`)
+  return parts.length ? parts.join(' · ') : '-'
+}

@@ -461,18 +461,31 @@ export function executeBattleTurn(
     let dropTextZh = ''
     let dropTextOps = ''
     if (rng() < raid.drops.chance) {
+      let droppedWeaponId = raid.drops.weaponId
+      if (raid.dropPool && raid.dropPool.length > 0) {
+        const totalWeight = raid.dropPool.reduce((sum, entry) => sum + entry.weight, 0)
+        let roll = rng() * totalWeight
+        for (const entry of raid.dropPool) {
+          roll -= entry.weight
+          if (roll <= 0) {
+            droppedWeaponId = entry.weaponId
+            break
+          }
+        }
+      }
       let uid = `drop_${raid.id}_${b.raidClears[raid.id]}`
       while (r.weapons.some((w) => w[0] === uid)) uid += 'x'
-      const added = addWeapon(p, r, [uid, raid.drops.weaponId, 0, 1, null, 0, null, null], 'sr')
+      const wDef = WEAPON_BY_ID[droppedWeaponId]
+      const added = addWeapon(p, r, [uid, droppedWeaponId, 0, 1, null, 0, null, null], wDef?.rarity)
       p = added.player
       r = added.roster
-      const wName = WEAPON_BY_ID[raid.drops.weaponId]?.name ?? raid.drops.weaponId
+      const wName = wDef?.name ?? droppedWeaponId
       if (added.salvaged) {
         dropTextZh = `，掉落${wName}（已自动分解）`
-        dropTextOps = `, drop ${raid.drops.weaponId} (auto-salvaged)`
+        dropTextOps = `, drop ${droppedWeaponId} (auto-salvaged)`
       } else {
         dropTextZh = `，掉落${wName}`
-        dropTextOps = `, drop ${raid.drops.weaponId}`
+        dropTextOps = `, drop ${droppedWeaponId}`
       }
     }
     pushBattleLog(

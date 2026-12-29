@@ -18,7 +18,7 @@ import {
   executeBattleTurn,
   stepBattleTick
 } from './battle'
-import { forgeWeapon, autoGrid, salvageWeapon } from './forge'
+import { craftWeapon, forgeWeapon, autoGrid, salvageAllWeapons, salvageWeapon } from './forge'
 import { pullGacha, pickGacha, buyMedalItem } from './gacha'
 import { advanceFarm } from './farm'
 import { addFocusMinutes, awardAgentChest, archiveFocus } from './work-aura'
@@ -203,6 +203,34 @@ export function dispatchV2Action(
       message = {
         zh: `已分解武器：+${salvaged.scrap} 碎片，+${salvaged.gold} 金币`,
         ops: `Salvaged asset: +${salvaged.scrap} scrap, +${salvaged.gold} gold`
+      }
+      break
+    }
+    case 'forge.salvageAll': {
+      const res = salvageAllWeapons(s.player, s.roster, action.maxRarity)
+      s.player = res.player
+      s.roster = res.roster
+      if (res.count === 0) {
+        message = {
+          zh: `没有可分解的未养成 ${action.maxRarity.toUpperCase()} 武器。`,
+          ops: `No unused ${action.maxRarity.toUpperCase()} assets to salvage.`
+        }
+      } else {
+        message = {
+          zh: `批量分解 ${res.count} 把武器：+${res.scrap} 碎片，+${res.gold} 金币`,
+          ops: `Salvaged ${res.count} assets: +${res.scrap} scrap, +${res.gold} gold`
+        }
+      }
+      break
+    }
+    case 'forge.craft': {
+      const crafted = craftWeapon(s.player, s.roster, action.weaponId)
+      s.player = crafted.player
+      s.roster = crafted.roster
+      const def = WEAPON_BY_ID[action.weaponId]
+      message = {
+        zh: `成功打造 ${def?.name ?? action.weaponId}。`,
+        ops: `Crafted ${def?.opsName ?? action.weaponId}.`
       }
       break
     }

@@ -3,7 +3,9 @@ import { readdirSync,readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { V2State } from '../src/v2/protocol'
 import { startRaidBattle,castUnitSkill,executeBattleTurn,stepBattleTick,toggleGuardUnit,useBattlePotion } from '../src/v2/engine/battle'
-import { addWeapon,forgeWeapon,autoGrid } from '../src/v2/engine/forge'
+import { addWeapon,craftWeapon,forgeWeapon,autoGrid,salvageAllWeapons } from '../src/v2/engine/forge'
+import { ELEMENTS, WEAPON_KINDS } from '../src/content/elements'
+import { WEAPONS } from '../src/content/weapons'
 import { pullGacha,pickGacha } from '../src/v2/engine/gacha'
 import { advanceFarm } from '../src/v2/engine/farm'
 import { workAura,addFocusMinutes,awardAgentChest,archiveFocus } from '../src/v2/engine/work-aura'
@@ -39,5 +41,98 @@ describe('v2 engine',()=>{
  test('burst chain and dispel satisfy their declared warning rules',()=>{let s=started('lord');s.battle.units.forEach(u=>u.charge=100);s.battle.pendingOmen={id:'x',kind:'charge',cancelRule:{kind:'burstChain',target:2},damage:10000,hits:1,progress:0};let out=executeBattleTurn(s.player,s.roster,s.battle,random,0);assert.equal(out.battle.pendingOmen,null);assert.ok(out.battle.boss!.vulnerable>0);s=started('lord');s.battle.units[0].id='sage';s.battle.boss!.buffs=['boost'];s.battle.pendingOmen={id:'x',kind:'hp',cancelRule:{kind:'dispel',target:1},damage:10000,hits:1,progress:0};s.battle=castUnitSkill(s.battle,s.roster,0,2,random,0);out=executeBattleTurn(s.player,s.roster,s.battle,random,0);assert.ok(out.battle.boss!.vulnerable>0)})
  test('potions cannot be spent beyond battle allowance',()=>{let s=started('lord');for(let i=0;i<2;i++){s.battle.units[0].hp=1;({player:s.player,battle:s.battle}=useBattlePotion(s.player,s.battle,'green',0,0))}s.battle.units[0].hp=1;assert.throws(()=>useBattlePotion(s.player,s.battle,'green',0,0));s.battle.units[1].hp=1;({player:s.player,battle:s.battle}=useBattlePotion(s.player,s.battle,'blue',undefined,0));assert.throws(()=>useBattlePotion(s.player,s.battle,'blue',undefined,0))})
  test('double rate uses the intended threshold and decreases once per pull',()=>{let s=initial();s.player.doubleRatePullsLeft=1;let n=0;const rolls=()=>n++%2===0?.04:0;const first=pullGacha(s.player,s.roster,1,rolls);assert.equal(first.results[0].rarity,'ssr');assert.equal(first.player.doubleRatePullsLeft,0);n=0;const second=pullGacha(first.player,first.roster,1,rolls);assert.equal(second.results[0].rarity,'sr')})
+
+ test('weapon library covers all series, elements, kinds with unique IDs and ASCII opsName',()=>{
+  assert.ok(WEAPONS.length>=66,`Expected >=66 weapons, got ${WEAPONS.length}`)
+  assert.equal(new Set(WEAPONS.map(w=>w.id)).size,WEAPONS.length)
+  assert.equal(new Set(WEAPONS.map(w=>w.series)).size,11)
+  assert.equal(new Set(WEAPONS.map(w=>w.element)).size,ELEMENTS.length)
+  assert.equal(new Set(WEAPONS.map(w=>w.kind)).size,WEAPON_KINDS.length)
+  for(const w of WEAPONS){
+   assert.ok(!/[\u3400-\u9fff]/.test(w.opsName),`CJK in weapon opsName: ${w.id} -> ${w.opsName}`)
+   assert.ok(w.attack>0)
+  }
+  for(const raid of RAIDS){
+   assert.ok(raid.dropPool && raid.dropPool.length>0,`Raid ${raid.id} missing dropPool`)
+   for(const entry of raid.dropPool!){
+    assert.ok(WEAPONS.some(w=>w.id===entry.weaponId),`Unknown drop weapon ${entry.weaponId} in ${raid.id}`)
+   }
+  }
+ })
+
+ test('forge.craft enforces stage, materials, inventory cap and bypasses autoSalvageTier',()=>{
+  let s=initial()
+  s.player.gold=1000
+  s.player.materials={lord_core:5,dragon_core:5}
+  s.player.settings.autoSalvageTier='sr'
+  s.player.unlockedStage=1
+  assert.throws(()=>craftWeapon(s.player,s.roster,'fire_bane'))
+  s.player.unlockedStage=2
+  assert.throws(()=>craftWeapon({...s.player,materials:{}},s.roster,'fire_bane'))
+  assert.throws(()=>craftWeapon({...s.player,gold:0},s.roster,'fire_bane'))
+  const crafted=applyV2Action(s,{type:'forge.craft',weaponId:'fire_bane'},0)
+  assert.equal(crafted.roster.weapons.length,2)
+  assert.ok(crafted.roster.weapons.some(w=>w[1]==='fire_bane'))
+  assert.ok(crafted.history.codex.weapons.includes('fire_bane'))
+  assert.equal(crafted.player.gold,750)
+  while(s.roster.weapons.length<300)s.roster.weapons.push([`fill_${s.roster.weapons.length}`,'starter_sword',0,1,null,0,null,null])
+  assert.throws(()=>craftWeapon(s.player,s.roster,'fire_bane'))
+ })
+
+ test('forge.salvageAll protects equipped, upgraded, and higher rarity weapons',()=>{
+  let s=initial()
+  s.roster.weapons.push(
+   ['r_unused','starter_sword',0,1,null,0,null,null],
+   ['sr_unused','fire_lord_sword',0,1,null,0,null,null],
+   ['sr_starred','water_lord_spear',1,1,null,0,null,null],
+   ['sr_skilled','earth_lord_axe',0,2,null,0,null,null],
+   ['sr_awake','wind_lord_bow',0,1,'attack',1,null,null],
+   ['ssr_unused','dragon_sword',0,1,null,0,null,null]
+  )
+  const rOnly=salvageAllWeapons(s.player,s.roster,'r')
+  assert.equal(rOnly.count,1)
+  assert.ok(!rOnly.roster.weapons.some(w=>w[0]==='r_unused'))
+  assert.ok(rOnly.roster.weapons.some(w=>w[0]==='sword'))
+  assert.ok(rOnly.roster.weapons.some(w=>w[0]==='sr_unused'))
+  const srRes=salvageAllWeapons(rOnly.player,rOnly.roster,'sr')
+  assert.equal(srRes.count,1)
+  assert.ok(!srRes.roster.weapons.some(w=>w[0]==='sr_unused'))
+  for(const keptId of ['sword','sr_starred','sr_skilled','sr_awake','ssr_unused']){
+   assert.ok(srRes.roster.weapons.some(w=>w[0]===keptId),`Expected protected weapon ${keptId} to remain`)
+  }
+ })
+
+ test('autoGrid favors same-element seraphic/ultimate and differentiates modes',()=>{
+  const s=initial()
+  s.roster.presets[0].mainhandUid='mh'
+  s.roster.weapons=[
+   ['mh','starter_sword',0,1,null,0,null,null], // fire sword
+   ['f_ser','fire_bane',0,1,null,0,null,null],
+   ['w_ser','water_bane',0,1,null,0,null,null],
+   ['f_ult','ultimate_sword',0,1,null,0,null,null],
+   ['f_crit','lord2_sword',0,1,null,0,null,null],
+   ['w_crit','lord2_water_bow',0,1,null,0,null,null],
+   ['f_tank','dragon_sword',0,1,null,0,null,null],
+   ['w_tank','dragon_staff',0,1,null,0,null,null],
+   ['e_anc','ancient_axe',0,1,null,0,null,null],
+   ['f_anc','ancient_fire_sword',0,1,null,0,null,null],
+   ['d_rel','relic_fist',0,1,null,0,null,null],
+   ['f_l1a','fire_lord_sword',0,1,null,0,null,null],
+   ['f_l1b','fire_lord_axe',0,1,null,0,null,null],
+   ['w_l1','water_lord_spear',0,1,null,0,null,null],
+   ['t_bow','type_bow',0,1,null,0,null,null]
+  ]
+  const dps=autoGrid(s.roster,'dps').presets[0].gridUids
+  const crit=autoGrid(s.roster,'crit').presets[0].gridUids
+  const tank=autoGrid(s.roster,'tank').presets[0].gridUids
+  const ougi=autoGrid(s.roster,'ougi').presets[0].gridUids
+  assert.ok(dps.includes('f_ser'),'dps should include matching-element seraphic')
+  assert.ok(dps.includes('f_ult'),'dps should include matching-element ultimate')
+  assert.ok(crit.includes('f_crit'),'crit should include fire crit weapon')
+  assert.ok(tank.includes('f_tank'),'tank should include high-HP dragon weapon')
+  assert.ok(ougi.includes('f_ult'),'ougi should include cap ultimate')
+  assert.ok(ougi.includes('f_anc'),'ougi should include fire ancient trueDamage weapon')
+  assert.ok(JSON.stringify(crit)!==JSON.stringify(tank))
+ })
 
 })

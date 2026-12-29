@@ -32,6 +32,8 @@ export type V2Action =
   | { type: 'forge.awake'; uid: string; path: 'attack' | 'defense' | 'multi' }
   | { type: 'forge.gem'; uid: string; slot: 2 | 3; gem: string }
   | { type: 'forge.salvage'; uid: string }
+  | { type: 'forge.salvageAll'; maxRarity: 'r' | 'sr' }
+  | { type: 'forge.craft'; weaponId: string }
   | { type: 'forge.auto'; mode: 'dps' | 'crit' | 'tank' | 'ougi' }
   | { type: 'gacha.pull'; count: 1 | 10 } | { type: 'gacha.pick'; id: string } | { type: 'shop.buy'; id: string }
   | { type: 'farm.plant'; index: number; cropId: string } | { type: 'settings.set'; settings: Partial<V2PlayerState['settings']> }

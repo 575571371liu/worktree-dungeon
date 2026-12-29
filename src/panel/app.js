@@ -8,10 +8,12 @@ import {
   buffLabel,
   esc,
   fmtNum,
+  formatWeaponStats,
   labelOf,
   matLabel,
   pct,
   renderPips,
+  seriesLabel,
   tr
 } from './catalog.js'
 
@@ -28,12 +30,17 @@ let selectedRaidId = 'tutorial'
 let selectedWeaponUid = ''
 let selectedStarMat = 'weapon_scrap'
 let selectedGem2 = 'highHp'
+let forgeSubTab = 'enhance'
+let forgeFilterSeries = 'all'
+let forgeFilterElement = 'all'
 let selectedPickId = ''
 let lastPullText = ''
 let exportText = ''
 let importText = ''
 let confirmReset = false
 let logsExpanded = false
+let activeGridSlot = null
+let gridPickerElement = 'all'
 
 let pointerDownInBody = false
 let selectFocused = false
@@ -84,6 +91,10 @@ function byId(list, id) {
 function weaponLabel(defId) {
   const def = byId(catalog?.weapons, defId)
   return def ? labelOf(def, opsMode(), defId) : defId
+}
+
+function weaponSeriesLabel(seriesId) {
+  return seriesLabel(seriesId, catalog?.weaponSeries, opsMode())
 }
 
 function elementLabel(el) {
@@ -428,6 +439,30 @@ function renderBattleTab() {
     </div>`
 }
 
+function groupWeapons(list, eqSet) {
+  const map = new Map()
+  for (const w of list || []) {
+    const [uid, defId, star, slv, awakeType, awakeLv, gem2, gem3] = w
+    const isEq = eqSet ? eqSet.has(uid) : false
+    const key = isEq
+      ? `eq|${uid}`
+      : `${defId}|${star}|${slv}|${awakeType || ''}|${awakeLv || 0}|${gem2 || ''}|${gem3 || ''}`
+    const existing = map.get(key)
+    if (existing) {
+      existing.count++
+      existing.uids.push(uid)
+    } else {
+      map.set(key, { key, rep: w, count: 1, uids: [uid], isEq })
+    }
+  }
+  return Array.from(map.values())
+}
+
+function weaponKindLabel(kind) {
+  const def = byId(catalog?.weaponKinds, kind)
+  return def ? labelOf(def, opsMode(), kind) : (kind || '')
+}
+
 function renderGridTab() {
   const r = state.roster
   const pre = activePreset()
@@ -456,15 +491,95 @@ function renderGridTab() {
     }).join('')
   }
 
-  const weaponOptsFor = (currentUid, allowNull) => {
-    const used = new Set([pre.mainhandUid, ...pre.gridUids].filter((u) => u && u !== currentUid))
-    const empty = allowNull ? `<option value="" ${!currentUid ? 'selected' : ''}>-- ${t('空', 'Empty')} --</option>` : ''
-    return empty + (r.weapons || []).map((w) => {
-      const [uid, defId, star, slv] = w
-      const label = `${weaponLabel(defId)} ${star}★ SLv${slv} (${uid})`
-      return `<option value="${esc(uid)}" ${uid === currentUid ? 'selected' : ''} ${used.has(uid) ? 'disabled' : ''}>${esc(label)}</option>`
-    }).join('')
+  const weaponByUid = new Map((r.weapons || []).map((w) => [w[0], w]))
+  const renderWeaponTile = (slotKey, badgeText, uid, isMain) => {
+    const w = uid ? weaponByUid.get(uid) : null
+    const def = w ? byId(catalog?.weapons, w[1]) : null
+    const isSelected = activeGridSlot === slotKey
+    const elCls = def ? `el-${def.element}` : 'el-empty'
+    if (!w || !def) {
+      return `
+        <button class="wgrid-tile ${isMain ? 'wgrid-main' : ''} el-empty ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}">
+          <div class="wgrid-top"><span class="muted mono">${esc(badgeText)}</span></div>
+          <div class="wgrid-ico wgrid-ico-empty">+</div>
+          <div class="wgrid-name muted">${t('空槽', 'Empty')}</div>
+        </button>`
+    }
+    const [, defId, star, slv] = w
+    const kindTxt = weaponKindLabel(def.kind)
+    return `
+      <button class="wgrid-tile ${isMain ? 'wgrid-main' : ''} ${elCls} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}" title="${esc(`${weaponLabel(defId)} ${star}★ SLv${slv}`)}">
+        <div class="wgrid-top">
+          <span class="mono">${esc(badgeText)}</span>
+          <span class="wgrid-el">${esc(elementLabel(def.element))}</span>
+        </div>
+        <div class="wgrid-ico">${esc(kindTxt)}</div>
+        <div class="wgrid-name">${esc(weaponLabel(defId))}</div>
+        <div class="wgrid-meta mono">${star}★ Lv${slv}</div>
+      </button>`
   }
+
+  const pickerHtml = (() => {
+    if (activeGridSlot === null) return ''
+    const isMain = activeGridSlot === 'main'
+    const currentUid = isMain ? pre.mainhandUid : pre.gridUids[Number(activeGridSlot)]
+    const usedElsewhere = new Set([pre.mainhandUid, ...pre.gridUids].filter((u) => u && u !== currentUid))
+    const classDef = byId(catalog?.classes, pre.classId)
+    const allowedKinds = isMain && classDef?.weaponKinds ? new Set(classDef.weaponKinds) : null
+
+    const candidates = (r.weapons || []).filter((w) => {
+      if (usedElsewhere.has(w[0])) return false
+      const def = byId(catalog?.weapons, w[1])
+      if (!def) return false
+      if (allowedKinds && !allowedKinds.has(def.kind)) return false
+      if (gridPickerElement !== 'all' && def.element !== gridPickerElement) return false
+      return true
+    })
+
+    const grouped = groupWeapons(candidates, null).sort((a, b) => {
+      const da = byId(catalog?.weapons, a.rep[1])
+      const db = byId(catalog?.weapons, b.rep[1])
+      const scoreA = (a.rep[0] === currentUid ? 1e9 : 0) + (a.rep[2] * 1000) + (a.rep[3] * 20) + (da?.attack || 0)
+      const scoreB = (b.rep[0] === currentUid ? 1e9 : 0) + (b.rep[2] * 1000) + (b.rep[3] * 20) + (db?.attack || 0)
+      return scoreB - scoreA
+    })
+
+    const slotTitle = isMain
+      ? t('主手武器', 'Mainhand')
+      : `${t('副槽', 'Sub')} #${Number(activeGridSlot) + 1}`
+
+    const elemBtns = [
+      { id: 'all', zh: '全', ops: 'All' },
+      ...(catalog?.elements || []).map((e) => ({ id: e.id, zh: e.name, ops: e.opsName.slice(0, 3) }))
+    ].map((e) => `<button class="btn btn-xs ${gridPickerElement === e.id ? 'btn-primary' : ''}" data-act="grid-filter-el" data-el="${e.id}">${esc(ops ? e.ops : e.zh)}</button>`).join('')
+
+    const rowsHtml = grouped.length
+      ? grouped.map((grp) => {
+          const [uid, defId, star, slv] = grp.rep
+          const def = byId(catalog?.weapons, defId)
+          const isCur = grp.uids.includes(currentUid)
+          const statTxt = def ? formatWeaponStats(def.stats, ops) : ''
+          return `
+            <button class="weapon-btn ${isCur ? 'selected' : ''}" data-act="pick-grid-weapon" data-uid="${esc(uid)}">
+              <span class="ellipsis"><strong>[${esc(elementLabel(def?.element))}·${esc(weaponKindLabel(def?.kind))}]</strong> ${esc(weaponLabel(defId))}${grp.count > 1 ? ` <span class="badge mono">×${grp.count}</span>` : ''}</span>
+              <span class="mono muted nowrap">${star}★ Lv${slv}${isCur ? ` · ${t('当前', 'Cur')}` : ''}</span>
+            </button>${statTxt ? '' : ''}`
+        }).join('')
+      : `<div class="muted" style="padding:6px">${t('没有可装配的武器。', 'No eligible weapons.')}</div>`
+
+    return `
+      <div class="wgrid-picker">
+        <div class="row-between" style="margin-bottom:5px">
+          <strong>${t('编辑槽位', 'Edit Slot')}: ${esc(slotTitle)}</strong>
+          <div class="row" style="gap:4px">
+            ${!isMain && currentUid ? `<button class="btn btn-xs btn-danger" data-act="clear-grid-slot">${t('卸下', 'Clear')}</button>` : ''}
+            <button class="btn btn-xs" data-act="close-grid-picker">${t('收起', 'Close')}</button>
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:6px;gap:3px">${elemBtns}</div>
+        <div class="weapon-list" style="max-height:170px">${rowsHtml}</div>
+      </div>`
+  })()
 
   const summonOptsFor = (currentId) => {
     const used = new Set([...(pre.mainSummonIds || []), ...(pre.subSummonIds || [])].filter((s) => s && s !== currentId))
@@ -474,6 +589,9 @@ function renderGridTab() {
       }).join('')
   }
 
+  const seraphicTxt = Array.isArray(g.seraphicElements) && g.seraphicElements.length > 0
+    ? `×1.23 (${g.seraphicElements.map((e) => elementLabel(e)).join('/')})`
+    : '-'
   const sevenFactors = [
     { lbl: t('常规', 'Normal'), val: pct(g.normal) },
     { lbl: t('领主', 'Lord'), val: pct(g.lord) },
@@ -482,7 +600,9 @@ function renderGridTab() {
     { lbl: t('残血', 'LowHP'), val: pct(g.lowHp) },
     { lbl: t('暴击', 'Crit'), val: pct(g.crit) },
     { lbl: t('上限', 'Cap'), val: pct(g.cap) },
-    { lbl: t('攻击', 'ATK'), val: fmtNum(g.attack) }
+    { lbl: t('攻击', 'ATK'), val: fmtNum(g.attack) },
+    { lbl: t('克制突破', 'Bane'), val: seraphicTxt },
+    { lbl: t('真伤', 'TrueDmg'), val: `+${Math.round(g.trueDamage || 0)}` }
   ]
 
   return `
@@ -495,6 +615,18 @@ function renderGridTab() {
       </div>
     </div>
     <div class="card">
+      <div class="card-title"><span>${t('10槽武器盘', 'Weapon Grid (10)')}</span><span class="muted">${t('点格子换装', 'Click tile to equip')}</span></div>
+      <div class="wgrid-layout">
+        <div class="wgrid-main-wrap">
+          ${renderWeaponTile('main', t('主手', 'MAIN'), pre.mainhandUid, true)}
+        </div>
+        <div class="wgrid-3x3">
+          ${pre.gridUids.map((uid, i) => renderWeaponTile(String(i), `#${i + 1}`, uid, false)).join('')}
+        </div>
+      </div>
+      ${pickerHtml}
+    </div>
+    <div class="card">
       <div class="card-title"><span>${t('7乘区实时面板', '7-Factor Summary')}</span></div>
       <div class="grid-7">
         ${sevenFactors.map((f) => `<div class="stat-box"><div class="stat-label">${esc(f.lbl)}</div><div class="stat-val mono">${esc(f.val)}</div></div>`).join('')}
@@ -504,11 +636,6 @@ function renderGridTab() {
       <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span></div>
       <div class="slot-row"><span class="muted">${t('主角', 'Hero')}</span><select class="inp" data-preset="class">${classOpts}</select></div>
       ${[0, 1, 2].map((i) => `<div class="slot-row"><span class="muted">${t('队友', 'Ally')} ${i + 1}</span><select class="inp" data-preset="ally" data-slot="${i}">${allyOptsFor(i)}</select></div>`).join('')}
-    </div>
-    <div class="card">
-      <div class="card-title"><span>${t('10槽武器盘', 'Weapon Grid (10)')}</span><span class="muted">${t('1主手 + 9副槽', '1 main + 9 sub')}</span></div>
-      <div class="slot-row"><span class="muted"><strong>${t('主手', 'Main')}</strong></span><select class="inp" data-preset="mainhand">${weaponOptsFor(pre.mainhandUid, false)}</select></div>
-      ${pre.gridUids.map((uid, i) => `<div class="slot-row"><span class="muted">${t('副槽', 'Sub')} ${i + 1}</span><select class="inp" data-preset="grid" data-slot="${i}">${weaponOptsFor(uid, true)}</select></div>`).join('')}
     </div>
     <div class="card">
       <div class="card-title"><span>${t('召唤配置', 'Summons (2+4)')}</span><span class="muted">${t('全部自有', 'Owned only')}</span></div>
@@ -523,63 +650,151 @@ function renderForgeTab() {
   const ops = opsMode()
   const eq = equippedUids(r)
   const weapons = r.weapons || []
-  const sel = weapons.find((w) => w[0] === selectedWeaponUid) || weapons[0]
-  const selDef = sel ? byId(catalog?.weapons, sel[1]) : null
-  const isUltimate = selDef?.series === 'ultimate'
 
-  const weaponListHtml = weapons.map((w) => {
-    const [uid, defId, star, slv, awakeType, awakeLv] = w
-    const isSel = sel && sel[0] === uid
-    const badge = eq.has(uid) ? ` [${t('装', 'EQ')}]` : ''
-    const awakeTxt = awakeType ? ` ${awakeType}:${awakeLv}` : ''
-    return `<button class="weapon-btn ${isSel ? 'selected' : ''}" data-act="select-weapon" data-uid="${esc(uid)}">
-      <span>${esc(weaponLabel(defId))}${badge}</span>
-      <span class="mono muted">${star}★ SLv${slv}${esc(awakeTxt)}</span>
-    </button>`
-  }).join('')
+  const subtabBar = `
+    <div class="subtabs">
+      <button class="btn btn-sm ${forgeSubTab === 'enhance' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="enhance">${t('强化养成', 'Enhance')}</button>
+      <button class="btn btn-sm ${forgeSubTab === 'craft' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="craft">${t('工坊打造', 'Craft')}</button>
+    </div>`
 
-  const detailHtml = sel && selDef
-    ? (() => {
-        const [uid, , star, slv, awakeType, awakeLv, gem2, gem3] = sel
-        const dupes = weapons.filter((w) => w[1] === sel[1] && w[0] !== uid && !eq.has(w[0]))
-        const starOpts = [
-          `<option value="weapon_scrap" ${selectedStarMat === 'weapon_scrap' ? 'selected' : ''}>${esc(matLabel('weapon_scrap', ops))} (${p.materials.weapon_scrap || 0})</option>`,
-          `<option value="weapon_stone" ${selectedStarMat === 'weapon_stone' ? 'selected' : ''}>${esc(matLabel('weapon_stone', ops))} (${p.materials.weapon_stone || 0})</option>`,
-          ...dupes.map((d) => `<option value="${esc(d[0])}" ${selectedStarMat === d[0] ? 'selected' : ''}>${t('同名武器', 'Dupe')}: ${esc(d[0])}</option>`)
-        ].join('')
-        const awakeBtns = AWAKE_PATHS.map((ap) => {
-          const disabled = awakeLv >= 10 || (awakeType && awakeType !== ap.id)
-          return `<button class="btn btn-sm" data-act="forge-awake" data-path="${ap.id}" ${disabled ? 'disabled' : ''}>${t('觉醒', 'Tune')}: ${esc(ops ? ap.ops : ap.zh)}</button>`
+  let mainContent = ''
+  if (forgeSubTab === 'craft') {
+    const craftables = (catalog?.weapons || [])
+      .filter((w) => w.craftRecipe)
+      .sort((a, b) => a.craftRecipe.stage - b.craftRecipe.stage || a.attack - b.attack)
+    const invFull = weapons.length >= 300
+    const rows = craftables.map((w) => {
+      const rec = w.craftRecipe
+      const locked = p.unlockedStage < rec.stage
+      const enoughGold = (p.gold || 0) >= rec.gold
+      const matEntries = Object.entries(rec.materials || {})
+      const enoughMats = matEntries.every(([m, qty]) => (p.materials?.[m] || 0) >= qty)
+      const canCraft = !locked && !invFull && enoughGold && enoughMats
+      const matTxt = matEntries
+        .map(([m, qty]) => `${matLabel(m, ops)} ${p.materials?.[m] || 0}/${qty}`)
+        .join(' · ')
+      const statTxt = formatWeaponStats(w.stats, ops)
+      return `
+        <div class="craft-row">
+          <div class="row-between">
+            <span class="ellipsis"><strong>[${esc(elementLabel(w.element))}·${esc(weaponSeriesLabel(w.series))}] ${esc(labelOf(w, ops, w.id))}</strong></span>
+            <span class="mono muted nowrap">S${rec.stage} · ${t('攻', 'ATK')}${w.attack}</span>
+          </div>
+          <div class="muted ellipsis">${esc(statTxt)}</div>
+          <div class="row-between">
+            <span class="muted mono ellipsis">${t('金币', 'Gold')} ${p.gold || 0}/${rec.gold}${matTxt ? ` · ${esc(matTxt)}` : ''}</span>
+            <button class="btn btn-sm ${canCraft ? 'btn-primary' : ''}" data-act="forge-craft" data-weapon="${esc(w.id)}" ${canCraft ? '' : 'disabled'}>${locked ? `S${rec.stage}` : t('打造', 'Craft')}</button>
+          </div>
+        </div>`
+    }).join('')
+    mainContent = `
+      <div class="card">
+        <div class="card-title">
+          <span>${t('打造配方', 'Craft Recipes')} (${craftables.length})</span>
+          <span class="mono muted">${weapons.length}/300 · ${t('金币', 'Gold')}:${p.gold}</span>
+        </div>
+        <div class="craft-list">${rows || `<div class="muted">${t('暂无配方。', 'No recipes.')}</div>`}</div>
+      </div>`
+  } else {
+    const seriesList = catalog?.weaponSeries || []
+    const seriesFilterOpts = `<option value="all" ${forgeFilterSeries === 'all' ? 'selected' : ''}>${t('全部系列', 'All Series')}</option>` +
+      seriesList.map((s) => `<option value="${esc(s.id)}" ${forgeFilterSeries === s.id ? 'selected' : ''}>${esc(ops ? s.opsName : s.name)}</option>`).join('')
+    const elementFilterOpts = `<option value="all" ${forgeFilterElement === 'all' ? 'selected' : ''}>${t('全部属性', 'All Elem')}</option>` +
+      (catalog?.elements || []).map((e) => `<option value="${esc(e.id)}" ${forgeFilterElement === e.id ? 'selected' : ''}>${esc(ops ? e.opsName : e.name)}</option>`).join('')
+
+    const filteredWeapons = weapons.filter((w) => {
+      const def = byId(catalog?.weapons, w[1])
+      if (!def) return true
+      if (forgeFilterSeries !== 'all' && def.series !== forgeFilterSeries) return false
+      if (forgeFilterElement !== 'all' && def.element !== forgeFilterElement) return false
+      return true
+    })
+
+    const sel = filteredWeapons.find((w) => w[0] === selectedWeaponUid) || weapons.find((w) => w[0] === selectedWeaponUid) || filteredWeapons[0] || weapons[0]
+    const selDef = sel ? byId(catalog?.weapons, sel[1]) : null
+    const isUltimate = selDef?.series === 'ultimate'
+
+    const groupedWeapons = groupWeapons(filteredWeapons, eq)
+    const weaponListHtml = groupedWeapons.length
+      ? groupedWeapons.map((grp) => {
+          const [uid, defId, star, slv, awakeType, awakeLv] = grp.rep
+          const def = byId(catalog?.weapons, defId)
+          const isSel = sel && grp.uids.includes(sel[0])
+          const badge = grp.isEq ? ` [${t('装', 'EQ')}]` : grp.count > 1 ? ` ×${grp.count}` : ''
+          const tag = def ? `[${elementLabel(def.element)}·${weaponSeriesLabel(def.series)}] ` : ''
+          const awakeTxt = awakeType ? ` ${awakeType}:${awakeLv}` : ''
+          return `<button class="weapon-btn ${isSel ? 'selected' : ''}" data-act="select-weapon" data-uid="${esc(uid)}">
+            <span class="ellipsis">${esc(tag + weaponLabel(defId))}${esc(badge)}</span>
+            <span class="mono muted nowrap">${star}★ SLv${slv}${esc(awakeTxt)}</span>
+          </button>`
         }).join('')
-        const gemHtml = isUltimate
-          ? `<div class="row" style="margin-top:6px">
-              <select class="inp" data-sel="gem2">
-                ${GEM2_OPTIONS.map((g) => `<option value="${g.id}" ${g.id === selectedGem2 ? 'selected' : ''}>${esc(ops ? g.ops : g.zh)}</option>`).join('')}
-              </select>
-              <button class="btn btn-sm" data-act="forge-gem2">${t('镶嵌槽2', 'Set Slot 2')}${gem2 ? ` (${gem2})` : ''}</button>
-              <button class="btn btn-sm" data-act="forge-gem3">${t('镶嵌槽3(上限)', 'Set Slot 3 (Cap)')}${gem3 ? ` (${gem3})` : ''}</button>
+      : `<div class="muted" style="padding:6px">${t('筛选结果为空。', 'No matching assets.')}</div>`
+
+    const detailHtml = sel && selDef
+      ? (() => {
+          const [uid, , star, slv, awakeType, awakeLv, gem2, gem3] = sel
+          const dupes = weapons.filter((w) => w[1] === sel[1] && w[0] !== uid && !eq.has(w[0]))
+          const starOpts = [
+            `<option value="weapon_scrap" ${selectedStarMat === 'weapon_scrap' ? 'selected' : ''}>${esc(matLabel('weapon_scrap', ops))} (${p.materials.weapon_scrap || 0})</option>`,
+            `<option value="weapon_stone" ${selectedStarMat === 'weapon_stone' ? 'selected' : ''}>${esc(matLabel('weapon_stone', ops))} (${p.materials.weapon_stone || 0})</option>`,
+            ...(dupes.length > 0
+              ? [`<option value="${esc(dupes[0][0])}" ${dupes.some((d) => d[0] === selectedStarMat) ? 'selected' : ''}>${t('同名武器', 'Dupe')} (×${dupes.length})</option>`]
+              : [])
+          ].join('')
+          const awakeBtns = AWAKE_PATHS.map((ap) => {
+            const disabled = awakeLv >= 10 || (awakeType && awakeType !== ap.id)
+            return `<button class="btn btn-sm" data-act="forge-awake" data-path="${ap.id}" ${disabled ? 'disabled' : ''}>${t('觉醒', 'Tune')}: ${esc(ops ? ap.ops : ap.zh)}</button>`
+          }).join('')
+          const gemHtml = isUltimate
+            ? `<div class="row" style="margin-top:6px">
+                <select class="inp" data-sel="gem2">
+                  ${GEM2_OPTIONS.map((g) => `<option value="${g.id}" ${g.id === selectedGem2 ? 'selected' : ''}>${esc(ops ? g.ops : g.zh)}</option>`).join('')}
+                </select>
+                <button class="btn btn-sm" data-act="forge-gem2">${t('镶嵌槽2', 'Set Slot 2')}${gem2 ? ` (${gem2})` : ''}</button>
+                <button class="btn btn-sm" data-act="forge-gem3">${t('镶嵌槽3(上限)', 'Set Slot 3 (Cap)')}${gem3 ? ` (${gem3})` : ''}</button>
+              </div>`
+            : `<div class="muted" style="margin-top:6px">${t('仅终末系列可镶嵌槽2/槽3词条。', 'Only ultimate series supports slot 2/3 modules.')}</div>`
+          const statSummary = formatWeaponStats(selDef.stats, ops)
+          return `
+            <div class="card">
+              <div class="card-title">
+                <span class="ellipsis">[${esc(elementLabel(selDef.element))}·${esc(weaponSeriesLabel(selDef.series))}] ${esc(labelOf(selDef, ops, selDef.id))}</span>
+                <span class="mono nowrap">${star}★ · SLv${slv}/20</span>
+              </div>
+              <div class="stat-summary">${esc(statSummary)}</div>
+              <div class="muted" style="margin-bottom:6px">${t('攻击', 'ATK')} ${selDef.attack} · ${t('觉醒', 'Tune')} ${awakeType || '-'} Lv.${awakeLv}/10 · ${t('词条核心', 'Mod core')}: ${p.materials.gem_core || 0}</div>
+              <div class="row" style="margin-bottom:6px">
+                <select class="inp grow" data-sel="star-mat">${starOpts}</select>
+                <button class="btn btn-sm btn-primary" data-act="forge-star" ${star >= 5 ? 'disabled' : ''}>${t('升星突破', 'Star Up')}</button>
+                <button class="btn btn-sm" data-act="forge-skill" ${slv >= 20 ? 'disabled' : ''}>${t('升技能', 'Skill Up')}</button>
+              </div>
+              <div class="row">
+                ${awakeBtns}
+                <button class="btn btn-sm btn-danger" data-act="forge-salvage" ${eq.has(uid) ? 'disabled' : ''}>${t('分解', 'Salvage')}</button>
+              </div>
+              ${gemHtml}
             </div>`
-          : `<div class="muted" style="margin-top:6px">${t('仅终末系列可镶嵌槽2/槽3词条。', 'Only ultimate series supports slot 2/3 modules.')}</div>`
-        return `
-          <div class="card">
-            <div class="card-title">
-              <span>${esc(labelOf(selDef, ops, selDef.id))} <span class="muted">(${esc(selDef.series)})</span></span>
-              <span class="mono">${star}★ · SLv${slv}/20</span>
-            </div>
-            <div class="muted" style="margin-bottom:6px">${t('攻击', 'ATK')} ${selDef.attack} · ${t('觉醒', 'Tune')} ${awakeType || '-'} Lv.${awakeLv}/10 · ${t('词条核心', 'Mod core')}: ${p.materials.gem_core || 0}</div>
-            <div class="row" style="margin-bottom:6px">
-              <select class="inp grow" data-sel="star-mat">${starOpts}</select>
-              <button class="btn btn-sm btn-primary" data-act="forge-star" ${star >= 5 ? 'disabled' : ''}>${t('升星突破', 'Star Up')}</button>
-              <button class="btn btn-sm" data-act="forge-skill" ${slv >= 20 ? 'disabled' : ''}>${t('升技能', 'Skill Up')}</button>
-            </div>
-            <div class="row">
-              ${awakeBtns}
-              <button class="btn btn-sm btn-danger" data-act="forge-salvage" ${eq.has(uid) ? 'disabled' : ''}>${t('分解', 'Salvage')}</button>
-            </div>
-            ${gemHtml}
-          </div>`
-      })()
-    : ''
+        })()
+      : ''
+
+    mainContent = `
+      <div class="card">
+        <div class="card-title">
+          <span>${t('武器库', 'Armory')}</span>
+          <span class="mono muted">${filteredWeapons.length}/${weapons.length}/300</span>
+        </div>
+        <div class="grid-filter">
+          <select class="inp" data-sel="forge-series">${seriesFilterOpts}</select>
+          <select class="inp" data-sel="forge-element">${elementFilterOpts}</select>
+        </div>
+        <div class="weapon-scroll">${weaponListHtml}</div>
+        <div class="row" style="margin-top:6px">
+          <button class="btn btn-sm" data-act="forge-salvage-all" data-rarity="r">${t('一键分解未养成 R', 'Salvage Unused R')}</button>
+          <button class="btn btn-sm" data-act="forge-salvage-all" data-rarity="sr">${t('一键分解未养成 SR-', 'Salvage Unused SR-')}</button>
+        </div>
+      </div>
+      ${detailHtml}`
+  }
 
   const crops = catalog?.crops || []
   const farmHtml = (p.farm || []).map((plot, i) => {
@@ -598,11 +813,8 @@ function renderForgeTab() {
   }).join('')
 
   return `
-    <div class="card">
-      <div class="card-title"><span>${t('武器库', 'Armory')}</span><span class="mono muted">${weapons.length}/300</span></div>
-      <div class="weapon-scroll">${weaponListHtml}</div>
-    </div>
-    ${detailHtml}
+    ${subtabBar}
+    ${mainContent}
     <div class="card">
       <div class="card-title">
         <span>${t('后台补给园 (4格)', 'Supply Garden (4)')}</span>
@@ -828,8 +1040,39 @@ document.addEventListener('click', async (ev) => {
       await dispatch({ type: 'battle.turn' })
       break
     case 'preset-select':
+      activeGridSlot = null
       await dispatch({ type: 'preset.select', index: Number(btn.dataset.idx) })
       break
+    case 'select-grid-slot':
+      activeGridSlot = activeGridSlot === btn.dataset.slot ? null : btn.dataset.slot
+      render(true)
+      break
+    case 'close-grid-picker':
+      activeGridSlot = null
+      render(true)
+      break
+    case 'grid-filter-el':
+      gridPickerElement = btn.dataset.el || 'all'
+      render(true)
+      break
+    case 'pick-grid-weapon': {
+      const uid = btn.dataset.uid
+      if (!uid || activeGridSlot === null) break
+      const slotKey = activeGridSlot
+      await updatePresetField((next) => {
+        if (slotKey === 'main') next.mainhandUid = uid
+        else next.gridUids[Number(slotKey)] = uid
+      })
+      break
+    }
+    case 'clear-grid-slot': {
+      if (activeGridSlot === null || activeGridSlot === 'main') break
+      const slotIdx = Number(activeGridSlot)
+      await updatePresetField((next) => {
+        next.gridUids[slotIdx] = null
+      })
+      break
+    }
     case 'auto-grid':
       await dispatch({ type: 'forge.auto', mode: btn.dataset.mode })
       break
@@ -854,6 +1097,16 @@ document.addEventListener('click', async (ev) => {
       break
     case 'forge-salvage':
       await dispatch({ type: 'forge.salvage', uid: selectedWeaponUid })
+      break
+    case 'forge-salvage-all':
+      await dispatch({ type: 'forge.salvageAll', maxRarity: btn.dataset.rarity })
+      break
+    case 'forge-craft':
+      await dispatch({ type: 'forge.craft', weaponId: btn.dataset.weapon })
+      break
+    case 'forge-subtab':
+      forgeSubTab = btn.dataset.sub === 'craft' ? 'craft' : 'enhance'
+      render(true)
       break
     case 'gacha-pull':
       await dispatch({ type: 'gacha.pull', count: Number(btn.dataset.count) })
@@ -938,6 +1191,16 @@ document.addEventListener('change', async (ev) => {
   }
   if (el.dataset.sel === 'gem2') {
     selectedGem2 = el.value
+    return
+  }
+  if (el.dataset.sel === 'forge-series') {
+    forgeFilterSeries = el.value
+    render(true)
+    return
+  }
+  if (el.dataset.sel === 'forge-element') {
+    forgeFilterElement = el.value
+    render(true)
     return
   }
   if (el.dataset.sel === 'pick') {

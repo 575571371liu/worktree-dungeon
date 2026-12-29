@@ -1,6 +1,6 @@
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import { ELEMENT_META, ELEMENTS, TERMS, WEAPON_KIND_META, WEAPON_KINDS } from '../content/elements'
-import { WEAPON_BY_ID, WEAPONS } from '../content/weapons'
+import { WEAPON_SERIES_META, WEAPONS } from '../content/weapons'
 import { getProgression, type Stage } from '../engine/progression'
 import { createSeededRng, DEFAULT_RNG_SEED } from '../engine/rng'
 import { ALLIES } from '../v2/content/allies'
@@ -89,6 +89,7 @@ export class V2WorkerRuntime {
         double: Number(grid.double.toFixed(3)),
         triple: Number(grid.triple.toFixed(3)),
         echo: Number(grid.echo.toFixed(3)),
+        seraphicElements: grid.seraphicElements,
         aura
       }
     } catch {
@@ -96,6 +97,7 @@ export class V2WorkerRuntime {
         attack: 0, normal: 0, lord: 0, relic: 0, highHp: 0, lowHp: 0,
         lowHpDefense: 0, elemental: 0, perTurn: 0, crit: 0, hp: 0, cap: 0,
         trueDamage: 0, double: 0, triple: 0, echo: 0,
+        seraphicElements: [],
         aura: { normal: 0, lord: 0, elemental: 0 }
       }
     }
@@ -154,15 +156,22 @@ export class V2WorkerRuntime {
         opsName: WEAPON_KIND_META[id].en
       })),
       terms: TERMS,
+      weaponSeries: Object.entries(WEAPON_SERIES_META).map(([id, meta]) => ({
+        id,
+        name: meta.zh,
+        opsName: meta.en
+      })),
       weapons: WEAPONS.map((w) => ({
         id: w.id,
         name: w.name,
-        opsName: `${ELEMENT_META[w.element].en} ${w.series.replace(/_/g, ' ')} ${WEAPON_KIND_META[w.kind].en}`,
+        opsName: w.opsName,
         element: w.element,
         kind: w.kind,
         series: w.series,
+        rarity: w.rarity,
         attack: w.attack,
-        stats: w.stats
+        stats: w.stats,
+        ...(w.craftRecipe ? { craftRecipe: w.craftRecipe } : {})
       })),
       classes: CLASSES,
       allies: ALLIES,

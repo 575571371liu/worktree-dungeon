@@ -176,7 +176,8 @@ describe('v2 worker & persistence', () => {
         summons: unknown[]
         raids: unknown[]
       }
-      assert.equal(catRes.weapons.length, 20)
+      assert.equal(catRes.weapons.length, WEAPONS.length)
+      assert.ok(catRes.weapons.length >= 66)
       assert.equal(catRes.classes.length, 4)
       assert.equal(catRes.allies.length, 8)
       assert.equal(catRes.summons.length, 8)
@@ -329,6 +330,7 @@ describe('v2 worker & persistence', () => {
       }
 
       const cat = (await mock.handlers.get('catalog.get')!()) as {
+        weaponSeries: Array<{ opsName: string }>
         weapons: Array<{ opsName: string }>
         classes: Array<{ opsName: string }>
         allies: Array<{ opsName: string }>
@@ -338,7 +340,7 @@ describe('v2 worker & persistence', () => {
         medalShop: Array<{ opsName: string }>
         stages: Array<{ ops: string }>
       }
-      for (const arr of [cat.weapons, cat.classes, cat.allies, cat.summons, cat.raids, cat.crops, cat.medalShop]) {
+      for (const arr of [cat.weaponSeries, cat.weapons, cat.classes, cat.allies, cat.summons, cat.raids, cat.crops, cat.medalShop]) {
         for (const item of arr) {
           assert.ok(!CJK_RE.test(item.opsName), `CJK leaked in catalog opsName: ${item.opsName}`)
         }
