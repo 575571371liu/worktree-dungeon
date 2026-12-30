@@ -254,3 +254,175 @@ export function formatSkillEffects(effects, opsMode) {
   flushDmg()
   return parts.length ? parts.join('、') : '-'
 }
+
+export function currencyLabel(currency, opsMode) {
+  switch (currency) {
+    case 'bronze': return opsMode ? 'Bronze' : '铜徽章'
+    case 'silver': return opsMode ? 'Silver' : '银徽章'
+    case 'gold': return opsMode ? 'Gold' : '金徽章'
+    case 'stardust': return opsMode ? 'Dust' : '星尘'
+    default: return String(currency || '')
+  }
+}
+
+export function simulateGridMetrics(weapons, weaponById, aura, partyUnitKinds) {
+  const a = aura || { normal: 0, lord: 0, elemental: 0 }
+  const out = { attack: 0, normal: 0, lord: 0, relic: 0, highHp: 0, lowHp: 0, crit: 0, hp: 0, cap: 0, trueDamage: 0, double: 0, triple: 0, echo: 0 }
+  let lordAmplify = 0
+  const kindCounts = {}
+  for (const w of weapons) {
+    if (!w) continue
+    const def = weaponById.get(w[1])
+    if (!def) continue
+    lordAmplify += def.stats?.lordAmplify || 0
+    kindCounts[def.kind] = (kindCounts[def.kind] || 0) + 1
+  }
+  for (const w of weapons) {
+    if (!w) continue
+    const [, id, star, skillLv, awakeType, awakeLv, gem2, gem3] = w
+    const def = weaponById.get(id)
+    if (!def) continue
+    const st = def.stats || {}
+    const scale = 1 + 0.03 * (skillLv - 1)
+    out.attack += def.attack * (1 + star * 0.05) * (awakeType === 'attack' ? 1 + 0.01 * awakeLv : 1)
+    out.normal += (st.normal || 0) * scale * (1 + (a.normal || 0))
+    out.lord += (st.lord || 0) * scale * (1 + (a.lord || 0) + lordAmplify)
+    out.relic += (st.relic || 0) * scale
+    out.highHp += (st.highHp || 0) * scale
+    out.lowHp += (st.lowHp || 0) * scale
+    out.crit += (st.crit || 0) * scale * (def.series === 'lord1' || def.series === 'lord2' || def.series === 'lord3' ? 1 + (a.lord || 0) + lordAmplify : 1)
+    out.hp += (st.hp || 0) * scale * (def.series === 'lord1' || def.series === 'lord2' || def.series === 'lord3' ? 1 + (a.lord || 0) + lordAmplify : def.series === 'primal' ? 1 + (a.normal || 0) : 1) + (awakeType === 'defense' ? 0.01 * awakeLv : 0)
+    out.cap += st.cap || 0
+    out.trueDamage += st.trueDamage || 0
+    out.double += (st.double || 0) + (awakeType === 'multi' ? 0.01 * awakeLv : 0)
+    out.triple += st.triple || 0
+    out.echo += st.echo || 0
+    if (def.series === 'ultimate' && gem2 && gem2 in out) out[gem2] += gem2 === 'perTurn' ? 0.02 : 0.1
+    if (def.series === 'ultimate' && gem3 === 'cap') out.cap += 0.1
+    if (def.series === 'mastery_relic') {
+      const peers = Math.min(5, Math.max(0, (kindCounts[def.kind] || 1) - 1))
+      if (peers > 0) {
+        out.attack += def.attack * 0.04 * peers
+        out.normal += 0.04 * peers * (1 + (a.normal || 0))
+        out.lord += 0.04 * peers * (1 + (a.lord || 0) + lordAmplify)
+        out.cap += 0.02 * peers
+      }
+    }
+    if (def.series === 'type_boost') {
+      const matched = Array.isArray(partyUnitKinds)
+        ? Math.min(4, partyUnitKinds.filter((ks) => ks.includes(def.kind)).length)
+        : 1
+      if (matched > 0) {
+        out.double += 0.04 * matched
+        out.triple += 0.03 * matched
+        out.cap += 0.02 * matched
+      }
+    }
+  }
+  out.crit = Math.min(1, Math.max(0, out.crit))
+  out.double = Math.min(1, Math.max(0, out.double))
+  out.triple = Math.min(1, Math.max(0, out.triple))
+  return out
+}
+
+export function formatGridDelta(before, after, opsMode) {
+  const items = []
+  const pushNum = (diff, zh, ops) => {
+    const d = Math.round(diff)
+    if (d !== 0) items.push({ sign: d > 0 ? 'pos' : 'neg', text: `${opsMode ? ops : zh}${d > 0 ? '+' : ''}${d}` })
+  }
+  const pushPct = (diff, zh, ops) => {
+    const d = Math.round(diff * 100)
+    if (d !== 0) items.push({ sign: d > 0 ? 'pos' : 'neg', text: `${opsMode ? ops : zh}${d > 0 ? '+' : ''}${d}%` })
+  }
+  pushNum(after.attack - before.attack, '攻', 'ATK')
+  pushPct(after.lord - before.lord, '领主', 'Lord')
+  pushPct(after.normal - before.normal, '常规', 'Norm')
+  pushPct(after.relic - before.relic, '遗物', 'Relic')
+  pushPct(after.crit - before.crit, '暴击', 'Crit')
+  pushPct(after.cap - before.cap, '上限', 'Cap')
+  pushPct(after.hp - before.hp, '生命', 'HP')
+  pushNum(after.trueDamage - before.trueDamage, '真伤', 'True')
+  return items.slice(0, 5)
+}
+
+const ELEM_ADV = { fire: 'wind', wind: 'earth', earth: 'water', water: 'fire', light: 'dark', dark: 'light' }
+
+export function analyzeSquadForRaid(preset, raid, gridSummary, catalog, opsMode) {
+  if (!preset || !raid || !catalog) return []
+  const checks = []
+  const weaponsById = new Map((catalog.weapons || []).map((w) => [w.id, w]))
+  const classesById = new Map((catalog.classes || []).map((c) => [c.id, c]))
+  const alliesById = new Map((catalog.allies || []).map((a) => [a.id, a]))
+  const classDef = classesById.get(preset.classId)
+  const allyDefs = (preset.allyIds || []).map((id) => alliesById.get(id)).filter(Boolean)
+
+  // Collect all skill effects in squad
+  const allSkills = [...(classDef?.skills || []), ...allyDefs.flatMap((a) => a.skills || [])]
+  const hasKind = (k) => allSkills.some((sk) => (sk.effects || []).some((e) => e.kind === k))
+  const skillHits = allSkills.reduce((sum, sk) => sum + (sk.effects || []).filter((e) => e.kind === 'damage').length, 0)
+
+  // 1. Element / Mono-element check
+  const mhEl = preset._mainhandElement || null
+  const squadElems = [mhEl, ...allyDefs.map((a) => a.element)].filter(Boolean)
+  if (raid.monoElement) {
+    const isMono = squadElems.length === 4 && new Set(squadElems).size === 1
+    checks.push({
+      tone: isMono ? 'good' : 'bad',
+      text: isMono ? (opsMode ? 'Mono-elem OK' : '纯色校验通过') : (opsMode ? 'Needs mono-element squad' : '需4人同属性才能进本')
+    })
+  } else if (mhEl) {
+    const advCount = squadElems.filter((el) => ELEM_ADV[el] === raid.element).length
+    if (advCount >= 2) {
+      checks.push({ tone: 'good', text: opsMode ? `Elem adv (${advCount}/4)` : `属性克制 (${advCount}/4)` })
+    } else if (ELEM_ADV[raid.element] === mhEl) {
+      checks.push({ tone: 'warn', text: opsMode ? 'Mainhand elem weak' : '主手被Boss克制' })
+    }
+  }
+
+  // 2. Omen requirements
+  const omens = [raid.chargeOmen, ...(raid.hpTriggers || []).map((t) => t.omen)].filter(Boolean)
+  const needsDispel = omens.some((o) => o.cancelRule?.kind === 'dispel')
+  const maxHitsReq = Math.max(
+    raid.hitShield || 0,
+    ...omens.filter((o) => o.cancelRule?.kind === 'hits').map((o) => o.cancelRule.target || 0),
+    ...omens.map((o) => o.hitShield || 0)
+  )
+  const needsBurst = omens.some((o) => o.cancelRule?.kind === 'burstChain')
+  const hasAoe = omens.some((o) => o.aoe)
+
+  if (needsDispel) {
+    const ok = hasKind('dispel') || allyDefs.some((a) => a.legendary)
+    checks.push({
+      tone: ok ? 'good' : 'warn',
+      text: ok ? (opsMode ? 'Dispel ready' : '含驱散对策') : (opsMode ? 'Missing dispel' : '缺少驱散技能')
+    })
+  }
+  if (maxHitsReq > 0) {
+    const estTurnHits = Math.round(4 * (1 + (gridSummary?.double || 0) + (gridSummary?.triple || 0) * 1.4) * (1 + (gridSummary?.echo || 0))) + Math.min(6, Math.ceil(skillHits / 2))
+    const ok = estTurnHits >= maxHitsReq
+    checks.push({
+      tone: ok ? 'good' : 'warn',
+      text: opsMode ? `Hits ~${estTurnHits}/${maxHitsReq}` : `多段估算 ${estTurnHits}/${maxHitsReq}段`
+    })
+  }
+  if (needsBurst) {
+    const hasCharge = hasKind('charge')
+    checks.push({
+      tone: hasCharge ? 'good' : 'warn',
+      text: hasCharge ? (opsMode ? 'Burst charge ready' : '含必杀充能') : (opsMode ? 'Consider burst charge/hold' : '建议带充能或开必杀留槽')
+    })
+  }
+  if (hasAoe && raid.tier >= 2) {
+    const hasDef = hasKind('defenseDown') || hasKind('attackDown')
+    const hasSustain = hasKind('heal') || hasKind('shield') || hasKind('endure')
+    checks.push({
+      tone: hasDef && hasSustain ? 'good' : 'warn',
+      text: hasDef && hasSustain
+        ? (opsMode ? 'Debuff + sustain OK' : '破甲/续航齐备')
+        : (opsMode ? 'Low sustain vs AOE' : 'Boss有全体大招，建议补护盾/回血')
+    })
+  }
+  void weaponsById
+  return checks
+}

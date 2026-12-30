@@ -1144,9 +1144,85 @@ textarea.inp {
 
 .subtabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 4px;
   margin-bottom: 6px;
+}
+
+.delta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 10px;
+  margin-top: 1px;
+}
+
+.delta-pos {
+  color: var(--good);
+  font-weight: 600;
+}
+
+.delta-neg {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.precheck-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.precheck-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.precheck-chip.tone-good {
+  color: var(--good);
+  border-color: var(--good);
+  background: var(--good-bg);
+}
+
+.precheck-chip.tone-warn {
+  color: var(--warn);
+  border-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.precheck-chip.tone-bad {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--bad-bg);
+}
+
+.synergy-pill {
+  font-size: 10.5px;
+  color: var(--info-fg);
+  background: var(--info-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  margin-bottom: 6px;
+}
+
+.passive-row {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+body.ops-mode .delta-pos,
+body.ops-mode .delta-neg {
+  color: var(--fg);
 }
 
 .craft-row {

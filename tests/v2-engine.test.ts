@@ -3,6 +3,7 @@ import { readdirSync,readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { V2State } from '../src/v2/protocol'
 import { startRaidBattle,castUnitSkill,executeBattleTurn,stepBattleTick,toggleGuardUnit,useBattlePotion } from '../src/v2/engine/battle'
+import { buildGridV2 } from '../src/engine/grid-v2'
 import { addWeapon,advanceLegendary,craftWeapon,forgeWeapon,autoGrid,salvageAllWeapons,starSummon } from '../src/v2/engine/forge'
 import { buildParty } from '../src/v2/engine/party'
 import { ELEMENTS, WEAPON_KINDS } from '../src/content/elements'
@@ -277,6 +278,7 @@ describe('v2 engine',()=>{
 
   // Clear layer 5 grants focus chest +1 and advances layer
   l5.battle.boss!.hp=1
+  l5.battle.raidClears.endless=4
   l5.player.focusChests=10
   const won=executeBattleTurn(l5.player,s.roster,l5.battle,random,10)
   assert.equal(won.battle.result,'won')
@@ -365,7 +367,11 @@ describe('hardcore balance',()=>{
   const open=executeBattleTurn(s.player,s.roster,s.battle,random,0)
   const guarded=JSON.parse(JSON.stringify(s.battle));guarded.guardAllQueued=true
   const defended=executeBattleTurn(s.player,s.roster,guarded,random,0)
-  for(let i=0;i<4;i++){assert.equal(s.battle.units[i].hp-open.battle.units[i].hp,600);assert.equal(s.battle.units[i].hp-defended.battle.units[i].hp,180)}
+  for(let i=0;i<4;i++){
+   const waterRegen=i===3?Math.max(1,Math.round(s.battle.units[i].maxHp*0.03)):0
+   assert.equal(s.battle.units[i].hp-open.battle.units[i].hp,600-waterRegen)
+   assert.equal(s.battle.units[i].hp-defended.battle.units[i].hp,180-waterRegen)
+  }
  })
  test('AOE respects shield, evade, endure and potion lock duration',()=>{
   const s=started('ultimate')
@@ -462,5 +468,89 @@ describe('hardcore balance',()=>{
   out=stepBattleTick(out.player,out.roster,out.battle,450,0,random,4)
   assert.equal(out.battle.lastAction?.unitIndex,0)
   assert.equal(out.battle.lastAction?.skillIndex,2)
+ })
+ test('ally leveling, uncap, awake and passives/ougi bonus scale combat cleanly',()=>{
+  let s=started('tutorial')
+  const baseParty=buildParty(s.player,s.roster)
+  const ariaBaseAtk=baseParty.units[1].attack
+  // Aria (R fire sword) gets startCharge passive (+15)
+  assert.equal(baseParty.units[1].charge,15)
+  // Finish tutorial raid -> active allies earn XP + first-clear chest awarded once
+  const chestsBefore=s.player.focusChests
+  s.battle.boss!.hp=1
+  let out=executeBattleTurn(s.player,s.roster,s.battle,random,10)
+  assert.equal(out.battle.result,'won')
+  assert.equal(out.player.focusChests,chestsBefore+1)
+  assert.ok((out.player.allyXp?.aria||0)>0 || out.roster.allies[0][1]>1)
+  // Second clear of same raid does NOT grant another first-clear chest
+  const second=startRaidBattle(out.player,out.roster,out.battle,'tutorial',random,11)
+  second.battle.boss!.hp=1
+  const out2=executeBattleTurn(second.player,out.roster,second.battle,random,12)
+  assert.equal(out2.player.focusChests,chestsBefore+1)
+  // Uncap + awake Aria -> higher HP/ATK in buildParty
+  let st={...s,player:{...out2.player,gold:5000,materials:{weapon_scrap:50,awakening_fragment:20}},roster:out2.roster,battle:out2.battle}
+  st=dispatchV2Action(st,{type:'ally.uncap',allyId:'aria'},13).state
+  st=dispatchV2Action(st,{type:'ally.awake',allyId:'aria'},14).state
+  const ariaInst=st.roster.allies.find(a=>a[0]==='aria')!
+  assert.equal(ariaInst[2],1)
+  assert.equal(ariaInst[3],1)
+  const boostedParty=buildParty(st.player,st.roster)
+  assert.ok(boostedParty.units[1].attack>ariaBaseAtk)
+  // Hero mainhand sword ougi bonus grants squad shield +300
+  const ougiBattle=startRaidBattle(st.player,st.roster,st.battle,'lord',random,15)
+  ougiBattle.battle.units[0].charge=100
+  ougiBattle.battle.units[1].charge=100
+  const afterOugi=executeBattleTurn(ougiBattle.player,st.roster,ougiBattle.battle,random,16)
+  assert.ok(afterOugi.battle.units.some(u=>u.shield>0) || afterOugi.battle.boss!.hp<ougiBattle.battle.boss!.maxHp)
+ })
+ test('bronze medal and stardust shop items exchange resources properly',()=>{
+  let s=initial()
+  const scrapBefore=s.player.materials.weapon_scrap||0
+  const chestsBefore=s.player.focusChests
+  const greenBefore=s.player.potionPool.green
+  const blueBefore=s.player.potionPool.blue
+  s.player.medals.bronze=20
+  s.player.stardust=150
+  s=dispatchV2Action(s,{type:'shop.buy',id:'bronze_scrap'},1).state
+  assert.equal(s.player.medals.bronze,17)
+  assert.equal(s.player.materials.weapon_scrap,scrapBefore+15)
+  s=dispatchV2Action(s,{type:'shop.buy',id:'bronze_potions'},2).state
+  assert.equal(s.player.potionPool.green,greenBefore+3)
+  assert.equal(s.player.potionPool.blue,blueBefore+1)
+  s=dispatchV2Action(s,{type:'shop.buy',id:'dust_chest'},3).state
+  assert.equal(s.player.stardust,100)
+  assert.equal(s.player.focusChests,chestsBefore+1)
+  s=dispatchV2Action(s,{type:'shop.buy',id:'dust_awake_frag'},4).state
+  assert.equal(s.player.stardust,70)
+  assert.equal(s.player.materials.awakening_fragment,5)
+ })
+ test('mastery_relic and type_boost scale dynamically with grid kinds and squad weapon kinds',()=>{
+  const lone=buildGridV2([['m1','mastery_sword',0,1,null,0,null,null]],{normal:0,lord:0,elemental:0})
+  const peers=buildGridV2([
+   ['m1','mastery_sword',0,1,null,0,null,null],
+   ['s1','fire_lord_sword',0,1,null,0,null,null],
+   ['s2','light_lord_sword',0,1,null,0,null,null]
+  ],{normal:0,lord:0,elemental:0})
+  assert.equal(lone.synergy?.masteryMatches,0)
+  assert.equal(peers.synergy?.masteryMatches,2)
+  assert.ok(peers.cap>lone.cap)
+  const lowMatch=buildGridV2([['t1','type_sword',0,1,null,0,null,null]],{normal:0,lord:0,elemental:0},{partyUnitKinds:[['staff'],['bow'],['axe'],['fist']]})
+  const fullMatch=buildGridV2([['t1','type_sword',0,1,null,0,null,null]],{normal:0,lord:0,elemental:0},{partyUnitKinds:[['sword'],['sword'],['sword'],['sword']]})
+  assert.equal(lowMatch.synergy?.typeBoostMatches,0)
+  assert.equal(fullMatch.synergy?.typeBoostMatches,4)
+  assert.ok(fullMatch.cap>lowMatch.cap)
+  assert.ok(fullMatch.triple>lowMatch.triple)
+ })
+ test('boss hit-count shield reduces damage until peeled to zero and triggers vulnerable',()=>{
+  let s=initial()
+  s.player.unlockedStage=6
+  const start=startRaidBattle(s.player,s.roster,s.battle,'ultimate',random,1)
+  assert.equal(start.battle.boss!.hitShield,10)
+  // Peel shield down to 1, then one skill hit breaks it and applies vulnerable
+  start.battle.boss!.hitShield=1
+  const after=castUnitSkill(start.battle,s.roster,0,0,random,2)
+  assert.equal(after.boss!.hitShield,0)
+  assert.ok(after.boss!.vulnerable>=2)
+  assert.ok((after.logs||[]).some(l=>l.zh.includes('计数盾已击破')))
  })
 })

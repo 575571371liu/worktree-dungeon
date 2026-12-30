@@ -112,6 +112,12 @@ function normalizePlayer(raw: Record<string, unknown>, base: V2PlayerState, now:
       if (CLASS_BY_ID[k] && isFiniteNonNegative(v)) classXp[k] = (classLevels[k] ?? 1) >= 20 ? 0 : Math.floor(v)
     }
   }
+  const allyXp: Record<string, number> = {}
+  if (isPlainObject(raw.allyXp)) {
+    for (const [k, v] of Object.entries(raw.allyXp)) {
+      if (ALLY_BY_ID[k] && isFiniteNonNegative(v)) allyXp[k] = Math.floor(v)
+    }
+  }
 
   const farm = Array.from({ length: MAX_FARM_PLOTS }, (_, i) => {
     const entry = farmRaw[i]
@@ -127,6 +133,7 @@ function normalizePlayer(raw: Record<string, unknown>, base: V2PlayerState, now:
     xp: isFiniteNonNegative(raw.xp) ? raw.xp : base.xp,
     classLevels,
     classXp,
+    ...(Object.keys(allyXp).length > 0 ? { allyXp } : {}),
     materials,
     gold: isFiniteNonNegative(raw.gold) ? Math.floor(raw.gold) : base.gold,
     stardust: isFiniteNonNegative(raw.stardust) ? Math.floor(raw.stardust) : base.stardust,
@@ -426,6 +433,17 @@ export function validateV2Save(raw: Record<string, unknown>, now: number): SaveV
       }
     } else {
       push('player.classXp', '职业经验必须为对象', 'classXp must be an object')
+    }
+  }
+
+  if (p.allyXp !== undefined) {
+    if (isPlainObject(p.allyXp)) {
+      for (const [k, v] of Object.entries(p.allyXp)) {
+        if (!ALLY_BY_ID[k]) push(`player.allyXp.${k}`, '未知队友', 'Unknown ally ID')
+        checkNum(`player.allyXp.${k}`, v)
+      }
+    } else {
+      push('player.allyXp', '队友经验必须为对象', 'allyXp must be an object')
     }
   }
 

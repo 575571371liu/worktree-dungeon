@@ -6,7 +6,7 @@ export type SummonInstanceV2 = [summonId: string, star: number]
 export type V2FarmPlot = { cropId: string; progressMs: number }
 export type V2OfflineReport = { elapsedMs: number; simulations: number; wins: number; clears: number; zh: string; ops: string }
 export type V2PlayerState = {
-  schemaVersion: 2; rank: number; xp: number; classLevels: Record<string, number>; classXp: Record<string, number>; materials: Record<string, number>
+  schemaVersion: 2; rank: number; xp: number; classLevels: Record<string, number>; classXp: Record<string, number>; allyXp?: Record<string, number>; materials: Record<string, number>
   gold: number; stardust: number; medals: { bronze: number; silver: number; gold: number }; focusChests: number
   doubleRateCharge: number; doubleRatePullsLeft: number; pityPickCount: number; potionPool: { green: number; blue: number }
   farm: V2FarmPlot[]; settings: { opsDisguise: boolean; autoSalvageTier: 'off' | 'r' | 'sr'; holdOugi: boolean; faEnabled: boolean; battleSpeed?: 0.5 | 1 | 2 | 3 }
@@ -15,7 +15,7 @@ export type V2PlayerState = {
 export type V2Preset = { name: string; classId: string; mainhandUid: string | null; gridUids: (string | null)[]; mainSummonIds: (string | null)[]; subSummonIds: (string | null)[]; allyIds: (string | null)[] }
 export type V2RosterState = { schemaVersion: 2; weapons: WeaponInstanceV2[]; presets: V2Preset[]; activePresetIndex: number; allies: AllyInstanceV2[]; summons: SummonInstanceV2[]; legendaryProgress: Record<string, number> }
 export type V2UnitRuntime = { id: string; element: ElementType; hp: number; maxHp: number; attack: number; charge: number; chargeMax: number; skillCds: number[]; guard: boolean; taunt: number; endure: number; evade: number; shield: number; debuffs: string[] }
-export type V2BossRuntime = { hp: number; maxHp: number; attack: number; element: ElementType; charge: number; chargeMax: number; defenseDown: number; attackDown: number; buffs: string[]; vulnerable: number; noPotion: number }
+export type V2BossRuntime = { hp: number; maxHp: number; attack: number; element: ElementType; charge: number; chargeMax: number; defenseDown: number; attackDown: number; buffs: string[]; vulnerable: number; noPotion: number; hitShield?: number }
 export type V2OmenRuntime = { id: string; kind: 'charge' | 'hp'; cancelRule: V2CancelRule; damage: number; hits: number; aoe?: boolean; progress: number }
 export type V2CancelRule = { kind: 'hits' | 'burstChain' | 'damage' | 'dispel'; target: number }
 export type V2BattleLogEntry = { at: number; zh: string; ops: string; tone?: 'info' | 'good' | 'warn' | 'bad' }
@@ -39,6 +39,8 @@ export type V2Action =
   | { type: 'forge.craft'; weaponId: string }
   | { type: 'forge.auto'; mode: 'dps' | 'crit' | 'tank' | 'ougi' }
   | { type: 'legendary.advance'; allyId: string }
+  | { type: 'ally.uncap'; allyId: string }
+  | { type: 'ally.awake'; allyId: string }
   | { type: 'summon.star'; summonId: string }
   | { type: 'gacha.pull'; count: 1 | 10 } | { type: 'gacha.pick'; id: string } | { type: 'shop.buy'; id: string }
   | { type: 'farm.plant'; index: number; cropId: string } | { type: 'settings.set'; settings: Partial<V2PlayerState['settings']> }

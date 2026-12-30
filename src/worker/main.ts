@@ -4,7 +4,7 @@ import { WEAPON_SERIES_META, WEAPONS } from '../content/weapons'
 import { getProgression } from '../engine/progression'
 import { buildGridV2 } from '../engine/grid-v2'
 import { createSeededRng, DEFAULT_RNG_SEED } from '../engine/rng'
-import { ALLIES } from '../v2/content/allies'
+import { ALLIES, getAllyCombatKit, getMainhandOugiBonus } from '../v2/content/allies'
 import { CLASSES } from '../v2/content/classes'
 import { CROPS } from '../v2/content/farm'
 import { GACHA_RATES, MEDAL_SHOP, PICK_IDS } from '../v2/content/gacha'
@@ -12,7 +12,7 @@ import { ENDLESS_AFFIXES, RAID_BY_ID, RAIDS } from '../v2/content/raids'
 import { countProgressFacts } from '../v2/engine/progression'
 import { SUMMONS } from '../v2/content/summons'
 import { V2Error } from '../v2/engine/errors'
-import { LEGENDARY_STAGES } from '../v2/engine/forge'
+import { ALLY_UNCAP_COSTS, LEGENDARY_STAGES } from '../v2/engine/forge'
 import { createV2State } from '../v2/engine/initial'
 import { resolveOffline } from '../v2/engine/offline'
 import { buildParty } from '../v2/engine/party'
@@ -95,6 +95,7 @@ export class V2WorkerRuntime {
         triple: Number(grid.triple.toFixed(3)),
         echo: Number(grid.echo.toFixed(3)),
         seraphicElements: grid.seraphicElements,
+        synergy: grid.synergy ?? { masteryMatches: 0, typeBoostMatches: 0, extraCap: 0, extraMulti: 0 },
         aura
       }
     } catch {
@@ -126,6 +127,7 @@ export class V2WorkerRuntime {
           triple: Number(grid.triple.toFixed(3)),
           echo: Number(grid.echo.toFixed(3)),
           seraphicElements: grid.seraphicElements,
+          synergy: grid.synergy ?? { masteryMatches: 0, typeBoostMatches: 0, extraCap: 0, extraMulti: 0 },
           aura
         }
       } catch {
@@ -134,6 +136,7 @@ export class V2WorkerRuntime {
           lowHpDefense: 0, elemental: 0, perTurn: 0, crit: 0, hp: 0, cap: 0,
           trueDamage: 0, double: 0, triple: 0, echo: 0,
           seraphicElements: [],
+          synergy: { masteryMatches: 0, typeBoostMatches: 0, extraCap: 0, extraMulti: 0 },
           aura
         }
       }
@@ -202,7 +205,14 @@ export class V2WorkerRuntime {
         ...(w.craftRecipe ? { craftRecipe: w.craftRecipe } : {})
       })),
       classes: CLASSES,
-      allies: ALLIES,
+      allies: ALLIES.map((a) => ({
+        ...a,
+        kit: getAllyCombatKit(a.id)
+      })),
+      mainhandOugi: Object.fromEntries(
+        WEAPON_KINDS.map((k) => [k, { base: getMainhandOugiBonus(k, 'lord1'), upgraded: getMainhandOugiBonus(k, 'ultimate') }])
+      ),
+      allyUncapCosts: ALLY_UNCAP_COSTS,
       legendaryStages: LEGENDARY_STAGES,
       summons: SUMMONS,
       raids: RAIDS,

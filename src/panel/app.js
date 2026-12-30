@@ -6,10 +6,13 @@ import {
   RAID_TIER_GROUPS,
   SALVAGE_TIERS,
   TAB_DEFS,
+  analyzeSquadForRaid,
   buffLabel,
+  currencyLabel,
   endlessAffixLabel,
   esc,
   fmtNum,
+  formatGridDelta,
   formatSharedBonus,
   formatSkillEffects,
   formatSummonBrief,
@@ -19,6 +22,7 @@ import {
   pct,
   renderPips,
   seriesLabel,
+  simulateGridMetrics,
   tr
 } from './catalog.js'
 
@@ -327,6 +331,7 @@ function renderBattleTab() {
   const bossHpPct = boss ? Math.max(0, Math.min(100, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100))) : 0
   const bossBuffs = boss
     ? [
+        boss.hitShield > 0 ? `${t('计数盾', 'HitShd')} ${boss.hitShield}${t('层', '')}` : '',
         boss.defenseDown > 0 ? `${t('破甲', 'DEF-')} ${pct(boss.defenseDown)}` : '',
         boss.attackDown > 0 ? `${t('降攻', 'ATK-')} ${pct(boss.attackDown)}` : '',
         boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}T` : '',
@@ -609,7 +614,9 @@ function renderGridTab() {
     return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`${labelOf(c, ops, c.id)} [${kindTag}] Lv.${lv}/20${lockTag}${doneTag}`)}</option>`
   }).join('')
   const curClassDef = byId(catalog?.classes, pre.classId)
-  const renderSkillPreviewStrip = (unitKey, def) => {
+  const curMainWeapon = (r.weapons || []).find((w) => w[0] === pre.mainhandUid)
+  const curMainDef = curMainWeapon ? byId(catalog?.weapons, curMainWeapon[1]) : null
+  const renderSkillPreviewStrip = (unitKey, def, extraLines = []) => {
     const skills = def?.skills || []
     if (!skills.length) return ''
     const isOpen = inspectUnitKey === unitKey
@@ -629,13 +636,18 @@ function renderGridTab() {
               <span class="skill-detail-eff">${esc(formatSkillEffects(sk.effects, ops))}</span>
             </div>
           `).join('')}
+          ${extraLines.map((ln) => `<div class="passive-row">${esc(ln)}</div>`).join('')}
         </div>`
       : ''
     return `<div class="skill-chip-row" style="margin:3px 0 4px">${chips}</div>${detailRows}`
   }
-  const curClassSkillsHtml = renderSkillPreviewStrip('hero', curClassDef)
-  const curMainWeapon = (r.weapons || []).find((w) => w[0] === pre.mainhandUid)
-  const curMainDef = curMainWeapon ? byId(catalog?.weapons, curMainWeapon[1]) : null
+  const mhOugiInfo = curMainDef && catalog?.mainhandOugi?.[curMainDef.kind]
+    ? (['ultimate', 'primal', 'ancient_dragon', 'mastery_relic'].includes(curMainDef.series)
+        ? catalog.mainhandOugi[curMainDef.kind].upgraded
+        : catalog.mainhandOugi[curMainDef.kind].base)
+    : null
+  const heroExtraLines = mhOugiInfo ? [`${t('主手', 'Main')} · ${ops ? mhOugiInfo.ops : mhOugiInfo.zh}`] : []
+  const curClassSkillsHtml = renderSkillPreviewStrip('hero', curClassDef, heroExtraLines)
   const heroLinkHint = curClassDef
     ? `${t('主角属性随主手', 'Hero elem = Main')}: ${curMainDef ? esc(elementLabel(curMainDef.element)) : t('未装备主手', 'No mainhand')} · ${t('擅长武器', 'Kinds')}: ${esc((curClassDef.weaponKinds || []).map((k) => weaponKindLabel(k)).join('/'))}`
     : ''
@@ -657,12 +669,13 @@ function renderGridTab() {
   const allyOptsFor = (slotIdx) => {
     const chosen = pre.allyIds[slotIdx]
     const otherChosen = new Set(pre.allyIds.filter((_, i) => i !== slotIdx))
-    return (r.allies || []).map(([aid]) => {
+    return (r.allies || []).map(([aid, lv = 1, uncap = 0, awake = 0]) => {
       const def = byId(catalog?.allies, aid)
       const dis = otherChosen.has(aid) ? 'disabled' : ''
       const rarTag = def?.legendary ? t('传奇', 'LEG') : (def?.rarity || '').toUpperCase()
       const prefix = def ? `[${elementLabel(def.element)}·${rarTag}] ` : ''
-      return `<option value="${esc(aid)}" ${aid === chosen ? 'selected' : ''} ${dis}>${esc(prefix + allyLabel(aid))}</option>`
+      const growTag = ` Lv.${lv}/${40 + uncap * 10}${uncap > 0 ? ` ${uncap}★` : ''}${awake > 0 ? ` ${t('觉', 'T')}${awake}` : ''}`
+      return `<option value="${esc(aid)}" ${aid === chosen ? 'selected' : ''} ${dis}>${esc(prefix + allyLabel(aid) + growTag)}</option>`
     }).join('')
   }
 
@@ -738,6 +751,20 @@ function renderGridTab() {
       ...(catalog?.elements || []).map((e) => ({ id: e.id, zh: e.name, ops: e.opsName.slice(0, 3) }))
     ].map((e) => `<button class="btn btn-xs ${gridPickerElement === e.id ? 'btn-primary' : ''}" data-act="grid-filter-el" data-el="${e.id}">${esc(ops ? e.ops : e.zh)}</button>`).join('')
 
+    const weaponDefMap = new Map((catalog?.weapons || []).map((w) => [w.id, w]))
+    const partyUnitKinds = [
+      curClassDef?.weaponKinds || [],
+      ...(pre.allyIds || []).map((aid) => {
+        const ad = byId(catalog?.allies, aid)
+        return ad ? [ad.weaponKind] : []
+      })
+    ]
+    const currentGridInsts = [pre.mainhandUid, ...pre.gridUids]
+      .filter(Boolean)
+      .map((u) => weaponByUid.get(u))
+      .filter(Boolean)
+    const baseMetrics = simulateGridMetrics(currentGridInsts, weaponDefMap, g.aura, partyUnitKinds)
+
     const rowsHtml = grouped.length
       ? grouped.map((grp) => {
           const [uid, defId, star, slv] = grp.rep
@@ -747,6 +774,18 @@ function renderGridTab() {
           const seriesTxt = def ? weaponSeriesLabel(def.series) : '-'
           const statTxt = def ? formatWeaponStats(def.stats, ops) : ''
           const subLine = `${seriesTxt} · ${t('攻', 'ATK')}${def?.attack || 0}${statTxt && statTxt !== '-' ? ` · ${statTxt}` : ''}`
+          let deltaHtml = ''
+          if (!isCur) {
+            const nextUids = isMain
+              ? [uid, ...pre.gridUids]
+              : [pre.mainhandUid, ...pre.gridUids.map((u, idx) => (idx === Number(activeGridSlot) ? uid : u))]
+            const nextInsts = nextUids.filter(Boolean).map((u) => weaponByUid.get(u)).filter(Boolean)
+            const nextMetrics = simulateGridMetrics(nextInsts, weaponDefMap, g.aura, partyUnitKinds)
+            const deltas = formatGridDelta(baseMetrics, nextMetrics, ops)
+            if (deltas.length) {
+              deltaHtml = `<div class="delta-row mono">${deltas.map((d) => `<span class="delta-${d.sign}">${esc(d.text)}</span>`).join('')}</div>`
+            }
+          }
           return `
             <button class="weapon-btn weapon-btn-col ${isCur ? 'selected' : ''}" data-act="pick-grid-weapon" data-uid="${esc(uid)}">
               <div class="weapon-btn-top">
@@ -754,6 +793,7 @@ function renderGridTab() {
                 <span class="mono muted nowrap">${star}★ Lv${slv}${isCur ? ` · ${t('当前', 'Cur')}` : ''}</span>
               </div>
               <div class="weapon-btn-sub">${esc(subLine)}</div>
+              ${deltaHtml}
             </button>`
         }).join('')
       : `<div class="muted" style="padding:6px">${t('没有可装配的武器。', 'No eligible weapons.')}</div>`
@@ -830,7 +870,14 @@ function renderGridTab() {
       ${heroLinkHint ? `<div class="muted" style="margin-bottom:6px;font-size:11px">${heroLinkHint}</div>` : ''}
       ${[0, 1, 2].map((i) => {
         const allyDef = byId(catalog?.allies, pre.allyIds[i])
-        return `<div class="slot-row"><span class="muted">${t('队友', 'Ally')} ${i + 1}</span><select class="inp" data-preset="ally" data-slot="${i}">${allyOptsFor(i)}</select></div>${renderSkillPreviewStrip(`ally${i}`, allyDef)}`
+        const allyLines = allyDef?.kit
+          ? [
+              `${t('被动1', 'P1')}: ${ops ? allyDef.kit.passives[0].ops : allyDef.kit.passives[0].zh}`,
+              `${t('被动2', 'P2')}: ${ops ? allyDef.kit.passives[1].ops : allyDef.kit.passives[1].zh}`,
+              ops ? allyDef.kit.ougiBonus.ops : allyDef.kit.ougiBonus.zh
+            ]
+          : []
+        return `<div class="slot-row"><span class="muted">${t('队友', 'Ally')} ${i + 1}</span><select class="inp" data-preset="ally" data-slot="${i}">${allyOptsFor(i)}</select></div>${renderSkillPreviewStrip(`ally${i}`, allyDef, allyLines)}`
       }).join('')}
     </div>
     <div class="card">
@@ -847,10 +894,26 @@ function renderGridTab() {
     </div>
     <div class="card">
       <div class="card-title"><span>${t('7乘区实时面板', '7-Factor Summary')}</span></div>
+      ${(g.synergy && (g.synergy.masteryMatches > 0 || g.synergy.typeBoostMatches > 0))
+        ? `<div class="synergy-pill mono">${t('协同生效', 'Synergy')}: ${g.synergy.masteryMatches > 0 ? `${t('精通共鸣', 'Mastery')}×${g.synergy.masteryMatches} ` : ''}${g.synergy.typeBoostMatches > 0 ? `${t('同类强化', 'TypeMatch')} ${g.synergy.typeBoostMatches}/4 ` : ''}· ${t('上限', 'Cap')}+${Math.round((g.synergy.extraCap || 0) * 100)}%</div>`
+        : ''}
       <div class="grid-7">
         ${sevenFactors.map((f) => `<div class="stat-box"><div class="stat-label">${esc(f.lbl)}</div><div class="stat-val mono">${esc(f.val)}</div></div>`).join('')}
       </div>
     </div>
+    ${(() => {
+      const targetRaidId = state.battle?.activeRaidId || selectedRaidId || 'lord'
+      const targetRaid = byId(catalog?.raids, targetRaidId)
+      if (!targetRaid) return ''
+      const checks = analyzeSquadForRaid({ ...pre, _mainhandElement: curMainDef?.element || null }, targetRaid, g, catalog, ops)
+      return `<div class="card">
+        <div class="card-title">
+          <span>${t('Boss 预警预检', 'Boss Omen Precheck')}</span>
+          <span class="muted ellipsis">${esc(labelOf(targetRaid, ops, targetRaid.id))} [${esc(elementLabel(targetRaid.element))}]${targetRaid.hitShield ? ` · ${t('计数盾', 'HitShd')}${targetRaid.hitShield}` : ''}</span>
+        </div>
+        <div class="precheck-chips">${checks.length ? checks.map((c) => `<span class="precheck-chip tone-${c.tone}">${esc(c.text)}</span>`).join('') : `<span class="muted">${t('无特殊机制要求。', 'No special check.')}</span>`}</div>
+      </div>`
+    })()}
     <div class="card">
       <div class="card-title"><span>${t('召唤配置', 'Summons (2+4)')}</span><span class="muted">${t('全部自有', 'Owned only')}</span></div>
       ${pre.mainSummonIds.map((sid, i) => `<div class="slot-row"><span class="muted">${t('主召', 'Main')} ${i + 1}</span><select class="inp" data-preset="mainSummon" data-slot="${i}">${summonOptsFor(sid)}</select></div>`).join('')}
@@ -868,13 +931,73 @@ function renderForgeTab() {
 
   const subtabBar = `
     <div class="subtabs">
-      <button class="btn btn-sm ${forgeSubTab === 'enhance' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="enhance">${t('强化养成', 'Enhance')}</button>
-      <button class="btn btn-sm ${forgeSubTab === 'craft' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="craft">${t('工坊打造', 'Craft')}</button>
-      <button class="btn btn-sm ${forgeSubTab === 'legendary' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="legendary">${t('传奇伙伴', 'Elite')}</button>
+      <button class="btn btn-sm ${forgeSubTab === 'enhance' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="enhance">${t('强化', 'Enhance')}</button>
+      <button class="btn btn-sm ${forgeSubTab === 'craft' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="craft">${t('打造', 'Craft')}</button>
+      <button class="btn btn-sm ${forgeSubTab === 'allies' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="allies">${t('伙伴', 'Allies')}</button>
+      <button class="btn btn-sm ${forgeSubTab === 'legendary' ? 'btn-primary' : ''}" data-act="forge-subtab" data-sub="legendary">${t('传奇', 'Elite')}</button>
     </div>`
 
   let mainContent = ''
-  if (forgeSubTab === 'legendary') {
+  if (forgeSubTab === 'allies') {
+    const uncapCosts = catalog?.allyUncapCosts || []
+    const rows = (r.allies || []).map(([aid, lv = 1, uncap = 0, awake = 0]) => {
+      const def = byId(catalog?.allies, aid)
+      if (!def) return ''
+      const cap = 40 + uncap * 10
+      const rar = def.legendary ? 'ssr' : (def.rarity || 'r')
+      const nextUncap = uncap < 4 ? uncapCosts[uncap] : null
+      const uncapMatEntries = nextUncap ? Object.entries(nextUncap.materials || {}) : []
+      const canUncap = Boolean(
+        nextUncap &&
+        (p.gold || 0) >= nextUncap.gold &&
+        uncapMatEntries.every(([m, q]) => (p.materials?.[m] || 0) >= q)
+      )
+      const uncapTxt = nextUncap
+        ? `${t('突破', 'Uncap')}: ${nextUncap.gold}G · ${uncapMatEntries.map(([m, q]) => `${matLabel(m, ops)} ${p.materials?.[m] || 0}/${q}`).join(' · ')}`
+        : t('突破已满 (4★)', 'Max Uncap (4*)')
+
+      const nextAwake = awake < 8 ? awake + 1 : null
+      const awakeGold = nextAwake ? nextAwake * 180 : 0
+      const fragNeed = nextAwake ? nextAwake * 2 : 0
+      const canAwake = Boolean(
+        nextAwake &&
+        (p.gold || 0) >= awakeGold &&
+        ((p.materials?.awakening_fragment || 0) >= fragNeed || (p.materials?.awakening_stone || 0) >= 1)
+      )
+      const awakeTxt = nextAwake
+        ? `${t('觉醒', 'Tune')}: ${awakeGold}G · ${matLabel('awakening_fragment', ops)} ${p.materials?.awakening_fragment || 0}/${fragNeed} (${t('或觉醒石×1', 'or stone x1')})`
+        : t('觉醒已满 (Lv.8)', 'Max Tuned (Lv.8)')
+
+      const pasTxt = def.kit
+        ? `${ops ? def.kit.passives[0].ops : def.kit.passives[0].zh} · ${ops ? def.kit.passives[1].ops : def.kit.passives[1].zh}`
+        : ''
+      return `
+        <div class="craft-row">
+          <div class="row-between">
+            <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(def.legendary ? 'LEG' : rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(def.element))}·${esc(weaponKindLabel(def.weaponKind))}] ${esc(labelOf(def, ops, aid))}</strong></span></span>
+            <span class="mono nowrap">Lv.${lv}/${cap} · ${uncap}★ · ${t('觉', 'T')}${awake}/8</span>
+          </div>
+          ${pasTxt ? `<div class="muted ellipsis" title="${esc(pasTxt)}">${esc(pasTxt)}</div>` : ''}
+          <div class="row-between">
+            <span class="muted mono ellipsis">${esc(uncapTxt)}</span>
+            <button class="btn btn-xs ${canUncap ? 'btn-primary' : ''}" data-act="ally-uncap" data-ally="${esc(aid)}" ${canUncap ? '' : 'disabled'}>${uncap >= 4 ? t('满星', 'Max') : t('突破', 'Uncap')}</button>
+          </div>
+          <div class="row-between">
+            <span class="muted mono ellipsis">${esc(awakeTxt)}</span>
+            <button class="btn btn-xs ${canAwake ? 'btn-primary' : ''}" data-act="ally-awake" data-ally="${esc(aid)}" ${canAwake ? '' : 'disabled'}>${awake >= 8 ? t('满觉', 'Max') : t('觉醒', 'Tune')}</button>
+          </div>
+        </div>`
+    }).join('')
+    mainContent = `
+      <div class="card">
+        <div class="card-title">
+          <span>${t('伙伴养成 (升级/突破/觉醒)', 'Ally Growth (Lv/Uncap/Tune)')}</span>
+          <span class="muted mono">${t('金币', 'G')}:${p.gold} · ${t('碎屑', 'Frag')}:${p.materials?.awakening_fragment || 0}</span>
+        </div>
+        <div class="muted" style="margin-bottom:6px">${t('出战队友随通关自动升级；突破提升等级上限(40→80)与基础属性，觉醒进一步强化攻防。', 'Active allies gain XP on clears; Uncap raises Lv cap (40->80) and stats; Tune further boosts stats.')}</div>
+        <div class="craft-list">${rows}</div>
+      </div>`
+  } else if (forgeSubTab === 'legendary') {
     const legAllies = (catalog?.allies || []).filter((a) => a.legendary)
     const stages = catalog?.legendaryStages || []
     const stageLocked = (p.unlockedStage || 0) < 5
@@ -1111,10 +1234,11 @@ function renderGachaTab() {
     : `<option value="">${t('已全部拥有', 'All owned')}</option>`
 
   const shopRows = (catalog?.medalShop || []).map((item) => {
-    const canBuy = (p.medals?.[item.currency] || 0) >= item.cost
+    const have = item.currency === 'stardust' ? (p.stardust || 0) : (p.medals?.[item.currency] || 0)
+    const canBuy = have >= item.cost
     return `<tr>
       <td>${esc(labelOf(item, ops, item.id))}</td>
-      <td class="mono">${item.cost} ${esc(item.currency)}</td>
+      <td class="mono">${item.cost} ${esc(currencyLabel(item.currency, ops))}</td>
       <td style="text-align:right"><button class="btn btn-sm" data-act="shop-buy" data-id="${esc(item.id)}" ${canBuy ? '' : 'disabled'}>${t('兑换', 'Buy')}</button></td>
     </tr>`
   }).join('')
@@ -1144,8 +1268,8 @@ function renderGachaTab() {
     </div>
     <div class="card">
       <div class="card-title">
-        <span>${t('徽章商店', 'Token Shop')}</span>
-        <span class="muted mono">${t('铜', 'B')}:${p.medals.bronze} ${t('银', 'S')}:${p.medals.silver} ${t('金', 'G')}:${p.medals.gold}</span>
+        <span>${t('徽章与星尘商店', 'Token & Dust Shop')}</span>
+        <span class="muted mono">${t('铜', 'B')}:${p.medals.bronze} ${t('银', 'S')}:${p.medals.silver} ${t('金', 'G')}:${p.medals.gold} · ${t('星尘', 'Dust')}:${p.stardust || 0}</span>
       </div>
       <table class="compact-table">
         <thead><tr><th>${t('物品', 'Item')}</th><th>${t('价格', 'Cost')}</th><th></th></tr></thead>
@@ -1257,6 +1381,7 @@ function patchBattleLive() {
   const buffsEl = slotBody.querySelector('[data-live="boss-buffs"]')
   if (buffsEl) {
     const bossBuffs = [
+      boss.hitShield > 0 ? `${t('计数盾', 'HitShd')} ${boss.hitShield}${t('层', '')}` : '',
       boss.defenseDown > 0 ? `${t('破甲', 'DEF-')} ${pct(boss.defenseDown)}` : '',
       boss.attackDown > 0 ? `${t('降攻', 'ATK-')} ${pct(boss.attackDown)}` : '',
       boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}T` : '',
@@ -1397,6 +1522,7 @@ function forgeStructKey() {
     r.weapons.length,
     r.weapons.find((w) => w[0] === selectedWeaponUid) || null,
     r.summons,
+    r.allies,
     r.legendaryProgress,
     r.presets[r.activePresetIndex]
   ])
@@ -1665,11 +1791,17 @@ document.addEventListener('click', async (ev) => {
     case 'legendary-advance':
       await dispatch({ type: 'legendary.advance', allyId: btn.dataset.ally })
       break
+    case 'ally-uncap':
+      await dispatch({ type: 'ally.uncap', allyId: btn.dataset.ally })
+      break
+    case 'ally-awake':
+      await dispatch({ type: 'ally.awake', allyId: btn.dataset.ally })
+      break
     case 'summon-star':
       await dispatch({ type: 'summon.star', summonId: btn.dataset.summon })
       break
     case 'forge-subtab':
-      forgeSubTab = btn.dataset.sub === 'craft' || btn.dataset.sub === 'legendary' ? btn.dataset.sub : 'enhance'
+      forgeSubTab = btn.dataset.sub === 'craft' || btn.dataset.sub === 'allies' || btn.dataset.sub === 'legendary' ? btn.dataset.sub : 'enhance'
       render(true)
       break
     case 'gacha-pull':

@@ -53,6 +53,66 @@ export function advanceLegendary(
   return { player: p, roster: r, step: next, unlocked }
 }
 
+export const ALLY_UNCAP_COSTS: readonly { gold: number; materials: Record<string, number> }[] = [
+  { gold: 150, materials: { weapon_scrap: 8 } },
+  { gold: 400, materials: { lord_core: 4, weapon_scrap: 12 } },
+  { gold: 900, materials: { dragon_core: 4, soul: 2 } },
+  { gold: 1800, materials: { ancient_core: 4, awakening_stone: 2 } }
+]
+
+export function uncapAlly(
+  player: V2PlayerState,
+  roster: V2RosterState,
+  allyId: string
+): { player: V2PlayerState; roster: V2RosterState; uncap: number } {
+  const p = clone(player)
+  const r = clone(roster)
+  if (!ALLY_BY_ID[allyId]) throw error('Ally unavailable')
+  const entry = r.allies.find((a) => a[0] === allyId)
+  if (!entry) throw error('Ally is not owned')
+  if (entry[2] >= 4) throw error('Maximum uncap')
+  const cost = ALLY_UNCAP_COSTS[entry[2]]
+  if (p.gold < cost.gold) throw error('Insufficient gold')
+  for (const [mat, qty] of Object.entries(cost.materials)) {
+    if ((p.materials[mat] ?? 0) < qty) throw error('Insufficient materials')
+  }
+  p.gold -= cost.gold
+  for (const [mat, qty] of Object.entries(cost.materials)) {
+    p.materials[mat] -= qty
+  }
+  entry[2]++
+  return { player: p, roster: r, uncap: entry[2] }
+}
+
+export function awakeAlly(
+  player: V2PlayerState,
+  roster: V2RosterState,
+  allyId: string
+): { player: V2PlayerState; roster: V2RosterState; awake: number } {
+  const p = clone(player)
+  const r = clone(roster)
+  if (!ALLY_BY_ID[allyId]) throw error('Ally unavailable')
+  const entry = r.allies.find((a) => a[0] === allyId)
+  if (!entry) throw error('Ally is not owned')
+  if (entry[3] >= 8) throw error('Maximum awakening')
+  const nextLv = entry[3] + 1
+  const goldCost = nextLv * 180
+  if (p.gold < goldCost) throw error('Insufficient gold')
+  const fragNeed = nextLv * 2
+  const stoneHave = p.materials.awakening_stone ?? 0
+  const fragHave = p.materials.awakening_fragment ?? 0
+  if (fragHave >= fragNeed) {
+    p.materials.awakening_fragment = fragHave - fragNeed
+  } else if (stoneHave >= 1) {
+    p.materials.awakening_stone = stoneHave - 1
+  } else {
+    throw error('Insufficient materials')
+  }
+  p.gold -= goldCost
+  entry[3] = nextLv
+  return { player: p, roster: r, awake: nextLv }
+}
+
 export function starSummon(
   player: V2PlayerState,
   roster: V2RosterState,

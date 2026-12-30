@@ -1,6 +1,7 @@
 import { error } from './errors'
 import { buildGridV2, chargeForHits, resolveGridHit, rollNormalHits, type GridAura, type GridV2 } from '../../engine/grid-v2'
-import { ALLY_BY_ID } from '../content/allies'
+import type { WeaponKind } from '../../content/elements'
+import { ALLY_BY_ID, getAllyCombatKit, getMainhandOugiBonus } from '../content/allies'
 import { CLASS_BY_ID, type SkillEffect } from '../content/classes'
 import { getEndlessScaling, RAID_BY_ID, type OmenDef } from '../content/raids'
 import { SUMMON_BY_ID } from '../content/summons'
@@ -8,7 +9,7 @@ import { WEAPON_BY_ID } from '../../content/weapons'
 import type { V2BattleLogEntry, V2BattleState, V2PlayerState, V2RosterState } from '../protocol'
 import { buildParty } from './party'
 import { addWeapon } from './forge'
-import { grantPlayerAndClassXp, updateRaidProgress } from './progression'
+import { grantAllyXp, grantPlayerAndClassXp, updateRaidProgress } from './progression'
 
 const MAX_BATTLE_LOGS = 20
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
@@ -52,7 +53,13 @@ function getGridForRoster(roster: V2RosterState): { grid: GridV2; aura: GridAura
     aura.lord += (def.aura.lord ?? 0) * mult
     aura.elemental += (def.aura.elemental ?? 0) * mult
   }
-  const grid = buildGridV2(weapons, aura)
+  const partyUnitKinds: WeaponKind[][] = []
+  const classDef = CLASS_BY_ID[preset.classId]
+  if (classDef) partyUnitKinds.push(classDef.weaponKinds)
+  for (const id of preset.allyIds) {
+    if (id && ALLY_BY_ID[id]) partyUnitKinds.push([ALLY_BY_ID[id].weaponKind])
+  }
+  const grid = buildGridV2(weapons, aura, { partyUnitKinds })
   for (const id of preset.subSummonIds) {
     if (!id) continue
     const def = SUMMON_BY_ID[id]
@@ -135,7 +142,8 @@ export function startRaidBattle(
     attackDown: 0,
     buffs: initialBuffs,
     vulnerable: 0,
-    noPotion: 0
+    noPotion: 0,
+    hitShield: raid.hitShield ?? 0
   }
   pushBattleLog(b, now, `开始挑战 ${raid.name}${startNoteZh}`, `Started ${raid.opsName}${startNoteOps}`, 'info')
   return { player: p, battle: b }
@@ -165,12 +173,30 @@ export function stopRaidBattle(battle: V2BattleState, now = 0): V2BattleState {
   return b
 }
 
+function applyBossHit(b: V2BattleState, rawDamage: number, now: number): number {
+  const boss = b.boss!
+  if ((boss.hitShield ?? 0) > 0) {
+    const actual = Math.max(1, Math.round(rawDamage * 0.4))
+    boss.hitShield = Math.max(0, (boss.hitShield ?? 0) - 1)
+    boss.hp = Math.max(0, boss.hp - actual)
+    if (boss.hitShield === 0) {
+      boss.vulnerable = Math.max(boss.vulnerable, 2)
+      pushBattleLog(b, now, '计数盾已击破！敌方易伤 2 回合', 'Hit shield broken! Boss vulnerable 2T', 'good')
+    }
+    return actual
+  }
+  const actual = Math.max(0, Math.round(rawDamage))
+  boss.hp = Math.max(0, boss.hp - actual)
+  return actual
+}
+
 function effects(
   b: V2BattleState,
   roster: V2RosterState,
   unitIndex: number,
   es: SkillEffect[],
-  rng: () => number
+  rng: () => number,
+  now = 0
 ): { damage: number; zhParts: string[]; opsParts: string[] } {
   const boss = b.boss!
   const unit = b.units[unitIndex]
@@ -184,19 +210,17 @@ function effects(
     switch (e.kind) {
       case 'damage': {
         const rawBase = (unit.attack * e.amount) / (1 - boss.defenseDown) * (boss.vulnerable > 0 ? 1.2 : 1) * bossMitigation
-        const damage = Math.round(
-          resolveGridHit(grid, {
-            baseDamage: rawBase,
-            attacker: unit.element,
-            defender: boss.element,
-            hpRatio: unit.maxHp > 0 ? unit.hp / unit.maxHp : 1,
-            turn: Math.max(1, b.turn),
-            aura,
-            kind: 'skill',
-            critRoll: rng()
-          })
-        )
-        boss.hp = Math.max(0, boss.hp - damage)
+        const resolved = resolveGridHit(grid, {
+          baseDamage: rawBase,
+          attacker: unit.element,
+          defender: boss.element,
+          hpRatio: unit.maxHp > 0 ? unit.hp / unit.maxHp : 1,
+          turn: Math.max(1, b.turn),
+          aura,
+          kind: 'skill',
+          critRoll: rng()
+        })
+        const damage = applyBossHit(b, resolved, now)
         totalDamage += damage
         advance(b, 'damage', damage)
         advance(b, 'hits', 1)
@@ -297,7 +321,7 @@ export function castUnitSkill(
   if (!available(b) || !u || u.hp <= 0) throw error('Unit unavailable')
   const skill = (unitIndex === 0 ? CLASS_BY_ID[u.id]?.skills : ALLY_BY_ID[u.id]?.skills)?.[skillIndex]
   if (!skill || u.skillCds[skillIndex] > 0) throw error('Skill unavailable')
-  const eff = effects(b, roster, unitIndex, skill.effects, rng)
+  const eff = effects(b, roster, unitIndex, skill.effects, rng, now)
   u.skillCds[skillIndex] = skill.cd
   const who = unitLabel(u.id, unitIndex === 0)
   const impactZh = eff.zhParts.length ? ` → ${eff.zhParts.join(' · ')}` : ''
@@ -328,7 +352,7 @@ export function castBattleSummon(
   if (!available(b) || !s || !roster.summons.some((x) => x[0] === id) || b.summonCds[slotIndex] > 0) {
     throw error('Summon unavailable')
   }
-  const eff = effects(b, roster, 0, s.effects, rng)
+  const eff = effects(b, roster, 0, s.effects, rng, now)
   b.summonCds[slotIndex] = s.cooldown
   const impactZh = eff.zhParts.length ? ` → ${eff.zhParts.join(' · ')}` : ''
   const impactOps = eff.opsParts.length ? ` -> ${eff.opsParts.join(', ')}` : ''
@@ -418,15 +442,26 @@ export function executeBattleTurn(
   const bossMitigation = boss.buffs.includes('shield_buff') ? 0.85 : 1
   let bursts = 0
   let burstDamage = 0
-  for (const u of b.units) {
+  const activePreset = r.presets[r.activePresetIndex]
+  const mhInst = activePreset?.mainhandUid ? r.weapons.find((w) => w[0] === activePreset.mainhandUid) : null
+  const mhDef = mhInst ? WEAPON_BY_ID[mhInst[1]] : null
+  for (let uIdx = 0; uIdx < b.units.length; uIdx++) {
+    const u = b.units[uIdx]
     if (u.hp <= 0 || u.guard || b.guardAllQueued) continue
+    const allyKit = uIdx > 0 ? getAllyCombatKit(u.id) : null
+    const ougiMult = allyKit
+      ? 1 + allyKit.passives.reduce((sum, pas) => sum + (pas.ougiDmgPct ?? 0), 0)
+      : 1
+    const extraHitChance = allyKit
+      ? allyKit.passives.reduce((sum, pas) => sum + (pas.extraHitChance ?? 0), 0)
+      : 0
     if (u.charge >= 100 && !b.holdOugi) {
       const count = u.chargeMax === 200 && u.charge >= 200 ? 2 : 1
       u.charge -= 100 * count
       bursts++
       for (let i = 0; i < count; i++) {
-        const d = resolveGridHit(grid, {
-          baseDamage: (u.attack * 4) / (1 - boss.defenseDown) * (boss.vulnerable > 0 ? 1.2 : 1) * bossMitigation,
+        const resolved = resolveGridHit(grid, {
+          baseDamage: (u.attack * 4 * ougiMult) / (1 - boss.defenseDown) * (boss.vulnerable > 0 ? 1.2 : 1) * bossMitigation,
           attacker: u.element,
           defender: boss.element,
           hpRatio: u.hp / u.maxHp,
@@ -435,16 +470,24 @@ export function executeBattleTurn(
           kind: 'ougi',
           critRoll: rng()
         })
-        boss.hp -= d
+        const d = applyBossHit(b, resolved, now)
         burstDamage += d
         advance(b, 'damage', d)
         advance(b, 'hits', 1)
+        if (boss.hp > 0) {
+          const bonusEffects = uIdx === 0
+            ? (mhDef ? getMainhandOugiBonus(mhDef.kind, mhDef.series).effects : [])
+            : (allyKit ? allyKit.ougiBonus.effects : [])
+          if (bonusEffects.length > 0) {
+            effects(b, r, uIdx, bonusEffects, rng, now)
+          }
+        }
       }
     } else {
       const hits = rollNormalHits(grid, rng())
       u.charge = Math.min(u.chargeMax, u.charge + chargeForHits(hits))
       for (let i = 0; i < hits; i++) {
-        const d = resolveGridHit(grid, {
+        const resolved = resolveGridHit(grid, {
           baseDamage: u.attack / (1 - boss.defenseDown) * (boss.vulnerable > 0 ? 1.2 : 1) * bossMitigation,
           attacker: u.element,
           defender: boss.element,
@@ -454,21 +497,36 @@ export function executeBattleTurn(
           kind: 'normal',
           critRoll: rng()
         })
-        boss.hp -= d
+        const d = applyBossHit(b, resolved, now)
         advance(b, 'damage', d)
         advance(b, 'hits', 1)
-        if (grid.echo > 0) {
-          const echo = (d - grid.trueDamage) * grid.echo + grid.trueDamage
-          boss.hp -= echo
+        if (grid.echo > 0 && boss.hp > 0) {
+          const echoRaw = (resolved - grid.trueDamage) * grid.echo + grid.trueDamage
+          const echo = applyBossHit(b, echoRaw, now)
           advance(b, 'damage', echo)
           advance(b, 'hits', 1)
         }
       }
+      if (extraHitChance > 0 && boss.hp > 0 && rng() < extraHitChance) {
+        const extraResolved = resolveGridHit(grid, {
+          baseDamage: (u.attack * 0.55) / (1 - boss.defenseDown) * (boss.vulnerable > 0 ? 1.2 : 1) * bossMitigation,
+          attacker: u.element,
+          defender: boss.element,
+          hpRatio: u.hp / u.maxHp,
+          turn: b.turn,
+          aura,
+          kind: 'normal',
+          critRoll: rng()
+        })
+        const extraD = applyBossHit(b, extraResolved, now)
+        advance(b, 'damage', extraD)
+        advance(b, 'hits', 1)
+      }
     }
   }
   if (bursts >= 2) {
-    const d = burstDamage * (bursts === 2 ? 0.25 : bursts === 3 ? 0.5 : 1)
-    boss.hp -= d
+    const chainRaw = burstDamage * (bursts === 2 ? 0.25 : bursts === 3 ? 0.5 : 1)
+    const d = applyBossHit(b, chainRaw, now)
     advance(b, 'damage', d)
     advance(b, 'burstChain', bursts)
     pushBattleLog(b, now, `触发 ${bursts} 连锁必杀`, `Chain burst x${bursts}`, 'good')
@@ -534,7 +592,16 @@ export function executeBattleTurn(
       if (trigger) {
         b.triggeredHpMarks.push(trigger.hpPct)
         b.pendingOmen = omen(trigger.omen, 'hp')
-        pushBattleLog(b, now, `预警触发：${trigger.omen.name}`, `Alert: ${trigger.omen.opsName}`, 'warn')
+        if (trigger.omen.hitShield) {
+          boss.hitShield = Math.max(boss.hitShield ?? 0, trigger.omen.hitShield)
+        }
+        pushBattleLog(
+          b,
+          now,
+          `预警触发：${trigger.omen.name}${trigger.omen.hitShield ? `（计数盾 ${trigger.omen.hitShield} 层）` : ''}`,
+          `Alert: ${trigger.omen.opsName}${trigger.omen.hitShield ? ` (shield ${trigger.omen.hitShield})` : ''}`,
+          'warn'
+        )
       } else if (boss.charge >= boss.chargeMax) {
         b.pendingOmen = omen(raid.chargeOmen, 'charge')
         pushBattleLog(b, now, `预警触发：${raid.chargeOmen.name}`, `Alert: ${raid.chargeOmen.opsName}`, 'warn')
@@ -542,10 +609,17 @@ export function executeBattleTurn(
     }
   }
 
-  for (const u of b.units) {
+  for (let uIdx = 0; uIdx < b.units.length; uIdx++) {
+    const u = b.units[uIdx]
     if (u.hp > 0) {
       if (u.debuffs.includes('regen')) {
         u.hp = Math.min(u.maxHp, u.hp + Math.max(1, Math.round(u.maxHp * 0.05)))
+      }
+      if (uIdx > 0) {
+        const regenPct = getAllyCombatKit(u.id).passives.reduce((sum, pas) => sum + (pas.regenPct ?? 0), 0)
+        if (regenPct > 0) {
+          u.hp = Math.min(u.maxHp, u.hp + Math.max(1, Math.round(u.maxHp * regenPct)))
+        }
       }
       if (u.debuffs.includes('burn')) {
         const burnDmg = Math.max(1, Math.round(u.maxHp * 0.05))
@@ -565,13 +639,23 @@ export function executeBattleTurn(
     b.result = 'won'
     const spd = normalizeBattleSpeed(p.settings.battleSpeed)
     b.respawnMs = Math.max(300, Math.round(1600 / spd))
+    const isFirstClear = (b.raidClears[raid.id] ?? 0) === 0
     b.raidClears[raid.id] = (b.raidClears[raid.id] ?? 0) + 1
-    const activeClassId = r.presets[r.activePresetIndex]?.classId
+    const activePresetForXp = r.presets[r.activePresetIndex]
+    const activeClassId = activePresetForXp?.classId
     grantPlayerAndClassXp(p, activeClassId && CLASS_BY_ID[activeClassId] ? activeClassId : undefined, raid.xp)
+    if (activePresetForXp?.allyIds?.length) {
+      grantAllyXp(p, r, activePresetForXp.allyIds, raid.xp)
+    }
     p.gold += raid.gold
     p.materials[raid.drops.material] = (p.materials[raid.drops.material] ?? 0) + raid.drops.amount
     let dropTextZh = ''
     let dropTextOps = ''
+    if (isFirstClear) {
+      p.focusChests = Math.min(999, p.focusChests + 1)
+      dropTextZh += '，首通奖励专注宝箱+1'
+      dropTextOps += ', first clear crate+1'
+    }
     if (rng() < raid.drops.chance) {
       let droppedWeaponId = raid.drops.weaponId
       if (raid.dropPool && raid.dropPool.length > 0) {

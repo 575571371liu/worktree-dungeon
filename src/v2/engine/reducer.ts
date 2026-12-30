@@ -18,7 +18,7 @@ import {
   executeBattleTurn,
   stepBattleTick
 } from './battle'
-import { advanceLegendary, craftWeapon, forgeWeapon, autoGrid, salvageAllWeapons, salvageWeapon, starSummon } from './forge'
+import { advanceLegendary, awakeAlly, craftWeapon, forgeWeapon, autoGrid, salvageAllWeapons, salvageWeapon, starSummon, uncapAlly } from './forge'
 import { pullGacha, pickGacha, buyMedalItem } from './gacha'
 import { advanceFarm } from './farm'
 import { addFocusMinutes, awardAgentChest, archiveFocus } from './work-aura'
@@ -281,6 +281,28 @@ export function dispatchV2Action(
       message = res.unlocked
         ? { zh: `传奇伙伴 ${def?.name ?? action.allyId} 已觉醒入队！`, ops: `Legend ${def?.opsName ?? action.allyId} unlocked!` }
         : { zh: `${def?.name ?? action.allyId} 推进至阶段 ${res.step}/5`, ops: `${def?.opsName ?? action.allyId} stage ${res.step}/5` }
+      break
+    }
+    case 'ally.uncap': {
+      const res = uncapAlly(s.player, s.roster, action.allyId)
+      s.player = res.player
+      s.roster = res.roster
+      const def = ALLY_BY_ID[action.allyId]
+      message = {
+        zh: `${def?.name ?? action.allyId} 突破至 ${res.uncap}★（等级上限 ${40 + res.uncap * 10}）`,
+        ops: `${def?.opsName ?? action.allyId} uncapped to ${res.uncap}* (cap ${40 + res.uncap * 10})`
+      }
+      break
+    }
+    case 'ally.awake': {
+      const res = awakeAlly(s.player, s.roster, action.allyId)
+      s.player = res.player
+      s.roster = res.roster
+      const def = ALLY_BY_ID[action.allyId]
+      message = {
+        zh: `${def?.name ?? action.allyId} 觉醒提升至 Lv.${res.awake}/8`,
+        ops: `${def?.opsName ?? action.allyId} tuned to Lv.${res.awake}/8`
+      }
       break
     }
     case 'summon.star': {

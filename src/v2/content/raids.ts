@@ -52,6 +52,7 @@ export type OmenDef = {
   hits: number
   aoe?: boolean
   noPotion?: number
+  hitShield?: number
 }
 
 export type RaidDropEntry = {
@@ -69,6 +70,7 @@ export type RaidDef = {
   hp: number
   attack: number
   chargeMax: number
+  hitShield?: number
   hpTriggers: { hpPct: number; omen: OmenDef }[]
   chargeOmen: OmenDef
   drops: { weaponId: string; chance: number; material: string; amount: number }
@@ -710,9 +712,10 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 20000000,
     attack: 4600,
     chargeMax: 2,
+    hitShield: 10,
     hpTriggers: [75, 50, 25].map((p) => ({
       hpPct: p,
-      omen: { ...omen(`ultimate_${p}`, 'hits', 10, 11000, '终末裁决', 'Doomsday pulse'), aoe: true, noPotion: 2 }
+      omen: { ...omen(`ultimate_${p}`, 'hits', 10, 11000, '终末裁决', 'Doomsday pulse'), aoe: true, noPotion: 2, ...(p === 50 ? { hitShield: 10 } : {}) }
     })),
     chargeOmen: { ...omen('ultimate_charge', 'damage', 25000, 11000, '裂隙冲击', 'Rift strike', 1, 2), aoe: true },
     drops: { weaponId: 'ultimate_sword', chance: 0.45, material: 'awakening_stone', amount: 2 },
@@ -743,9 +746,10 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 24000000,
     attack: 5100,
     chargeMax: 2,
+    hitShield: 10,
     hpTriggers: [
       { hpPct: 75, omen: { ...omen('chaos_75', 'hits', 10, 12200, '锁链崩解', 'Chain break', 2), aoe: true, noPotion: 2 } },
-      { hpPct: 50, omen: { ...omen('chaos_50', 'dispel', 1, 12200, '混沌屏障', 'Chaos shell'), aoe: true, noPotion: 2 } },
+      { hpPct: 50, omen: { ...omen('chaos_50', 'dispel', 1, 12200, '混沌屏障', 'Chaos shell'), aoe: true, noPotion: 2, hitShield: 10 } },
       { hpPct: 25, omen: { ...omen('chaos_25', 'damage', 30000, 12200, '虚空涡流', 'Void spiral'), aoe: true, noPotion: 2 } }
     ],
     chargeOmen: { ...omen('chaos_charge', 'damage', 26000, 12200, '灾厄射线', 'Calamity beam'), aoe: true },
@@ -772,9 +776,10 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 28000000,
     attack: 5600,
     chargeMax: 2,
+    hitShield: 10,
     hpTriggers: [
       { hpPct: 75, omen: { ...omen('apex_75', 'burstChain', 2, 13400, '棱镜龙威', 'Prism roar'), aoe: true, noPotion: 2 } },
-      { hpPct: 50, omen: { ...omen('apex_50', 'damage', 36000, 13400, '六翼天灾', 'Apex sweep'), aoe: true, noPotion: 2 } },
+      { hpPct: 50, omen: { ...omen('apex_50', 'damage', 36000, 13400, '六翼天灾', 'Apex sweep'), aoe: true, noPotion: 2, hitShield: 10 } },
       { hpPct: 25, omen: { ...omen('apex_25', 'hits', 12, 13400, '龙王终裁', 'Sovereign ray', 2), aoe: true, noPotion: 2 } }
     ],
     chargeOmen: { ...omen('apex_charge', 'dispel', 1, 13400, '星冠龙炎', 'Crown flare'), aoe: true },
@@ -805,9 +810,10 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 80000000,
     attack: 7200,
     chargeMax: 2,
+    hitShield: 12,
     hpTriggers: [75, 50, 25, 10].map((p) => ({
       hpPct: p,
-      omen: { ...omen(`genesis_${p}`, 'burstChain', 2, 16000, '星环终律', 'Zero decree'), aoe: true }
+      omen: { ...omen(`genesis_${p}`, 'burstChain', 2, 16000, '星环终律', 'Zero decree'), aoe: true, ...(p === 50 ? { hitShield: 12 } : {}) }
     })),
     chargeOmen: { ...omen('genesis_charge', 'dispel', 1, 16000, '创世光束', 'Genesis beam'), aoe: true },
     drops: { weaponId: 'mastery_staff', chance: 0.45, material: 'genesis_core', amount: 2 },

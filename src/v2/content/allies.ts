@@ -786,3 +786,90 @@ export const ALLIES: readonly AllyDef[] = [
 export const POOL_ALLIES: readonly AllyDef[] = ALLIES.filter((a) => !a.legendary)
 export const LEGENDARY_ALLIES: readonly AllyDef[] = ALLIES.filter((a) => a.legendary === true)
 export const ALLY_BY_ID = Object.fromEntries(ALLIES.map((x) => [x.id, x])) as Record<string, AllyDef>
+
+export type AllyPassiveDef = {
+  zh: string
+  ops: string
+  atkPct?: number
+  hpPct?: number
+  startCharge?: number
+  ougiDmgPct?: number
+  partyAtkPct?: number
+  regenPct?: number
+  extraHitChance?: number
+}
+
+export type OugiBonusDef = {
+  zh: string
+  ops: string
+  effects: Skill['effects']
+}
+
+export type AllyCombatKit = {
+  passives: [AllyPassiveDef, AllyPassiveDef]
+  ougiBonus: OugiBonusDef
+}
+
+const ELEMENT_PASSIVE: Record<ElementType, AllyPassiveDef> = {
+  fire: { zh: '炽炎斗志：攻击 +8%', ops: 'Flame drive: ATK +8%', atkPct: 0.08 },
+  water: { zh: '潮汐护体：最大生命 +10%，每回合回血 3%', ops: 'Tide ward: HP +10%, regen 3%/T', hpPct: 0.1, regenPct: 0.03 },
+  earth: { zh: '磐石意志：最大生命 +12%', ops: 'Stone wall: HP +12%', hpPct: 0.12 },
+  wind: { zh: '疾风迅影：普攻 25% 追加一段打击', ops: 'Gale step: 25% bonus hit', extraHitChance: 0.25 },
+  light: { zh: '圣辉共鸣：全队攻击 +5%', ops: 'Light aura: Squad ATK +5%', partyAtkPct: 0.05 },
+  dark: { zh: '深渊蓄势：必杀伤害 +15%', ops: 'Void surge: Burst dmg +15%', ougiDmgPct: 0.15 }
+}
+
+const KIND_OUGI_BONUS: Record<WeaponKind, OugiBonusDef> = {
+  sword: { zh: '必杀附带：全队护盾 +300', ops: 'Burst bonus: Squad shield +300', effects: [{ kind: 'shield', amount: 300, target: 'all' }] },
+  axe: { zh: '必杀附带：敌方破甲 10%', ops: 'Burst bonus: Boss DEF -10%', effects: [{ kind: 'defenseDown', amount: 0.1 }] },
+  staff: { zh: '必杀附带：全队回血 10%', ops: 'Burst bonus: Squad heal 10%', effects: [{ kind: 'heal', amount: 0.1, target: 'all' }] },
+  bow: { zh: '必杀附带：全队必杀充能 +10%', ops: 'Burst bonus: Squad burst +10%', effects: [{ kind: 'charge', amount: 10, target: 'all' }] },
+  spear: { zh: '必杀附带：自身闪避护罩 +1', ops: 'Burst bonus: Self evade +1', effects: [{ kind: 'evade', amount: 1 }] },
+  fist: { zh: '必杀附带：追加 1 段 1.2 倍打击', ops: 'Burst bonus: Bonus 1.2x hit', effects: [{ kind: 'damage', amount: 1.2 }] }
+}
+
+export function getAllyCombatKit(allyId: string): AllyCombatKit {
+  const def = ALLY_BY_ID[allyId]
+  if (!def) {
+    return {
+      passives: [ELEMENT_PASSIVE.fire, { zh: '协同作战：攻击 +5%', ops: 'Sync: ATK +5%', atkPct: 0.05 }],
+      ougiBonus: KIND_OUGI_BONUS.sword
+    }
+  }
+  const p1 = ELEMENT_PASSIVE[def.element]
+  let p2: AllyPassiveDef
+  if (def.legendary) {
+    p2 = { zh: '传奇领域：开场必杀 +50%，全队攻击 +8%', ops: 'Elite field: Start burst +50%, Squad ATK +8%', startCharge: 50, partyAtkPct: 0.08 }
+  } else if (def.chargeMax >= 200) {
+    p2 = { zh: '双发充能：开场必杀 +30%，必杀伤害 +12%', ops: 'Dual gauge: Start burst +30%, Burst dmg +12%', startCharge: 30, ougiDmgPct: 0.12 }
+  } else if (def.rarity === 'ssr') {
+    p2 = { zh: '精锐素养：开场必杀 +20%，普攻 20% 追加一段', ops: 'Elite trait: Start burst +20%, 20% bonus hit', startCharge: 20, extraHitChance: 0.2 }
+  } else if (def.rarity === 'sr') {
+    p2 = { zh: '熟练协作：攻击 +6%，最大生命 +6%', ops: 'Trained sync: ATK +6%, HP +6%', atkPct: 0.06, hpPct: 0.06 }
+  } else {
+    p2 = { zh: '见习干劲：开场必杀 +15%', ops: 'Rookie drive: Start burst +15%', startCharge: 15 }
+  }
+  const baseOugi = KIND_OUGI_BONUS[def.weaponKind]
+  if (def.legendary) {
+    return {
+      passives: [p1, p2],
+      ougiBonus: {
+        zh: `${baseOugi.zh}、驱散敌方增益×1`,
+        ops: `${baseOugi.ops}, Dispel x1`,
+        effects: [...baseOugi.effects, { kind: 'dispel', amount: 1 }]
+      }
+    }
+  }
+  return { passives: [p1, p2], ougiBonus: baseOugi }
+}
+
+export function getMainhandOugiBonus(weaponKind: WeaponKind, series: string): OugiBonusDef {
+  const base = KIND_OUGI_BONUS[weaponKind] ?? KIND_OUGI_BONUS.sword
+  const upgraded = series === 'ultimate' || series === 'primal' || series === 'ancient_dragon' || series === 'mastery_relic'
+  if (!upgraded) return base
+  return {
+    zh: `${base.zh}、全队必杀 +10%`,
+    ops: `${base.ops}, Squad burst +10%`,
+    effects: [...base.effects, { kind: 'charge', amount: 10, target: 'all' }]
+  }
+}
