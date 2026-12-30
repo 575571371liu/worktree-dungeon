@@ -280,6 +280,7 @@ body.ops-mode .sprite-img {
 }
 
 .unit-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -497,16 +498,82 @@ button.unit-head-btn:hover strong {
 }
 
 .unit-card.unit-acting {
-  box-shadow: 0 0 0 1px var(--primary);
+  border-color: var(--primary);
+}
+
+.unit-card.fx-cast-red { animation: unitCastRed 340ms ease-out; }
+.unit-card.fx-cast-yellow { animation: unitCastYellow 340ms ease-out; }
+.unit-card.fx-cast-blue { animation: unitCastBlue 340ms ease-out; }
+.unit-card.fx-cast-green { animation: unitCastGreen 340ms ease-out; }
+.unit-card.fx-lunge { animation: unitLunge 260ms ease-out; }
+.unit-card.fx-buffed { animation: unitBuffed 320ms ease-out; }
+.unit-card.fx-unit-hit { animation: unitHit 280ms ease-out; }
+.unit-card.fx-unit-heal { animation: unitBuffed 320ms ease-out; }
+
+.boss-card.fx-boss-hit {
+  animation: bossHit 260ms ease-out;
+}
+
+.boss-card.fx-boss-atk {
+  animation: bossAtk 280ms ease-out;
+}
+
+.fx-float-tag {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  pointer-events: none;
+  z-index: 5;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  opacity: 0;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  background: var(--surface);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+}
+
+.fx-float-tag.show {
+  animation: floatTag 820ms ease-out forwards;
+}
+
+.fx-float-tag.tag-dmg {
+  color: var(--skill-red);
+  border-color: var(--skill-red);
+}
+
+.fx-float-tag.tag-hit {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--bad-bg);
+}
+
+.fx-float-tag.tag-heal {
+  color: var(--good);
+  border-color: var(--good);
+  background: var(--good-bg);
+}
+
+.fx-float-tag.tag-buff {
+  color: var(--skill-yellow);
+  border-color: var(--skill-yellow);
+  background: var(--warn-bg);
+}
+
+.fx-float-tag.tag-debuff {
+  color: var(--skill-blue);
+  border-color: var(--skill-blue);
   background: var(--info-bg);
 }
 
-.unit-card.fx-cast-red { animation: unitCastRed 360ms ease-out; }
-.unit-card.fx-cast-yellow { animation: unitCastYellow 360ms ease-out; }
-.unit-card.fx-cast-blue { animation: unitCastBlue 360ms ease-out; }
-.unit-card.fx-cast-green { animation: unitCastGreen 360ms ease-out; }
-.unit-card.fx-lunge { animation: unitLunge 260ms ease-out; }
-.unit-card.fx-buffed { animation: unitBuffed 340ms ease-out; }
+.fx-float-tag.tag-burst {
+  color: var(--warn);
+  border-color: var(--warn);
+  background: var(--warn-bg);
+}
 
 .skill-chip.skill-casting {
   box-shadow: 0 0 0 1px var(--primary);
@@ -659,13 +726,40 @@ button.unit-head-btn:hover strong {
   100% { transform: scale(1); filter: brightness(1); }
 }
 
+@keyframes bossAtk {
+  0% { transform: translateY(0); }
+  35% { transform: translateY(3px); border-color: var(--warn); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes unitHit {
+  0% { transform: translateX(0); border-color: var(--danger); }
+  25% { transform: translateX(-3px); border-color: var(--danger); }
+  60% { transform: translateX(2px); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes floatTag {
+  0% { opacity: 0; transform: translateY(5px) scale(0.95); }
+  16% { opacity: 1; transform: translateY(0) scale(1); }
+  75% { opacity: 1; transform: translateY(-4px) scale(1); }
+  100% { opacity: 0; transform: translateY(-9px) scale(0.98); }
+}
+
+body.ops-mode .fx-float-tag {
+  display: none !important;
+}
+
 body.ops-mode .boss-card.fx-boss-hit,
+body.ops-mode .boss-card.fx-boss-atk,
 body.ops-mode .unit-card.fx-cast-red,
 body.ops-mode .unit-card.fx-cast-yellow,
 body.ops-mode .unit-card.fx-cast-blue,
 body.ops-mode .unit-card.fx-cast-green,
 body.ops-mode .unit-card.fx-lunge,
 body.ops-mode .unit-card.fx-buffed,
+body.ops-mode .unit-card.fx-unit-hit,
+body.ops-mode .unit-card.fx-unit-heal,
 body.ops-mode .skill-chip.fx-fire,
 body.ops-mode .boss-fx-line.fx-pop {
   animation: none !important;
@@ -852,21 +946,30 @@ html, body {
 
 .topbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 6px 10px;
+  min-height: 36px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
 .topbar-info {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.topbar-raid {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-actions {

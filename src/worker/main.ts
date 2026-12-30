@@ -53,6 +53,9 @@ export class V2WorkerRuntime {
   private tickTimer: ReturnType<typeof setInterval> | null = null
   private tickIntervalMs = 0
   private lastTickAt = Date.now()
+  private lastBroadcastAt = 0
+  private lastBroadcastSig = ''
+  private lastStatusBarSig = ''
   private focusAccumMs = 0
   private lastToolAt = 0
   private disposed = false
@@ -238,12 +241,32 @@ export class V2WorkerRuntime {
     return `${label} · 专注+${auraPct}% · ${chests}匣`
   }
 
-  async updateStatusBar(): Promise<void> {
+  private computeVisibleSig(): string {
+    const p = this.state.player
+    const b = this.state.battle
+    const boss = b.boss
+    return [
+      p.rank, p.gold, p.stardust, p.focusChests, p.unlockedStage, p.sleeping ? 1 : 0,
+      p.potionPool.green, p.potionPool.blue,
+      this.state.roster.weapons.length, this.state.roster.allies.length, this.state.roster.summons.length,
+      b.activeRaidId || '', b.turn, b.result || '',
+      b.lastAction?.at || 0, b.logs?.length || 0,
+      boss ? `${boss.hp}:${boss.charge}:${boss.hitShield || 0}:${boss.defenseDown}:${boss.attackDown}:${boss.vulnerable}:${boss.noPotion}:${boss.buffs.length}` : '',
+      b.pendingOmen ? `${b.pendingOmen.id}:${Math.round(b.pendingOmen.progress)}` : '',
+      b.units.map((u) => `${u.hp}:${u.charge}:${u.shield}:${u.skillCds.join(',')}`).join(';'),
+      this.getActiveWorktreeCount()
+    ].join('|')
+  }
+
+  async updateStatusBar(force = true): Promise<void> {
     const text = this.formatStatusBarText()
     const visible = !this.state.player.sleeping
     const tooltip = this.state.player.settings.opsDisguise
       ? 'Worktree Bench'
       : 'Worktree Dungeon'
+    const sig = `${visible ? 1 : 0}|${text}|${tooltip}`
+    if (!force && sig === this.lastStatusBarSig) return
+    this.lastStatusBarSig = sig
     try {
       const host = this.orca.host as unknown as {
         has?: (method: string) => boolean
@@ -263,6 +286,8 @@ export class V2WorkerRuntime {
 
   private broadcastState(): void {
     try {
+      this.lastBroadcastSig = this.computeVisibleSig()
+      this.lastBroadcastAt = Date.now()
       this.orca.panels.post('state.sync', this.buildStatePayload() as unknown as JsonValue)
     } catch {
       // Ignore post errors if no panels are open.
@@ -315,8 +340,11 @@ export class V2WorkerRuntime {
     this.state = stepV2Tick(this.state, dtMs, aura, now)
     this.persistence.markDirty()
     await this.persistence.flushIfDue(this.state, now)
-    await this.updateStatusBar()
-    this.broadcastState()
+    await this.updateStatusBar(false)
+    const sig = this.computeVisibleSig()
+    if (sig !== this.lastBroadcastSig || now - this.lastBroadcastAt >= 2000) {
+      this.broadcastState()
+    }
   }
 
   private async reconcileWorkspaces(now: number): Promise<void> {
