@@ -60,6 +60,17 @@ export type RaidDropEntry = {
   weight: number
 }
 
+export type RaidSubPartDef = {
+  id: string
+  name: string
+  opsName: string
+  element: ElementType
+  hpRatio: number
+  attackRatio: number
+  chargeMax: number
+  role: 'shield' | 'heal' | 'atk'
+}
+
 export type RaidDef = {
   id: string
   name: string
@@ -71,6 +82,7 @@ export type RaidDef = {
   attack: number
   chargeMax: number
   hitShield?: number
+  subParts?: RaidSubPartDef[]
   hpTriggers: { hpPct: number; omen: OmenDef }[]
   chargeOmen: OmenDef
   drops: { weaponId: string; chance: number; material: string; amount: number }
@@ -251,6 +263,9 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 196000,
     attack: 660,
     chargeMax: 3,
+    subParts: [
+      { id: 'earth_core_bit', name: '晶石护卫核', opsName: 'Crystal guard bit', element: 'earth', hpRatio: 0.25, attackRatio: 0.35, chargeMax: 3, role: 'shield' }
+    ],
     hpTriggers: [{ hpPct: 50, omen: { ...omen('lord_earth_t1_half', 'damage', 12000, 1420, '领主冲击', 'Lord impact'), aoe: true } }],
     chargeOmen: { ...omen('lord_earth_t1_charge', 'damage', 2400, 1590, '晶岩重锤', 'Stone slam'), aoe: true },
     drops: { weaponId: 'earth_lord_axe', chance: 0.5, material: 'lord_core', amount: 2 },
@@ -417,6 +432,9 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 550000,
     attack: 1400,
     chargeMax: 3,
+    subParts: [
+      { id: 'dragon_crystal_core', name: '晶岩龙核', opsName: 'Crystal core bit', element: 'earth', hpRatio: 0.28, attackRatio: 0.35, chargeMax: 3, role: 'shield' }
+    ],
     hpTriggers: [{ hpPct: 50, omen: { ...omen('dragon_half', 'damage', 5000, 3200, '龙息轰击', 'Dragon breath'), aoe: true } }],
     chargeOmen: { ...omen('dragon_charge', 'hits', 8, 3000, '巨尾横扫', 'Tail sweep'), aoe: true },
     drops: { weaponId: 'dragon_sword', chance: 0.45, material: 'dragon_core', amount: 2 },
@@ -566,6 +584,10 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 4800000,
     attack: 2800,
     chargeMax: 3,
+    subParts: [
+      { id: 'solar_wing_l', name: '熔岩护翼', opsName: 'Magma shield wing', element: 'fire', hpRatio: 0.25, attackRatio: 0.3, chargeMax: 3, role: 'shield' },
+      { id: 'solar_wing_r', name: '日冕炎爪', opsName: 'Corona strike claw', element: 'fire', hpRatio: 0.22, attackRatio: 0.45, chargeMax: 2, role: 'atk' }
+    ],
     hpTriggers: [{ hpPct: 50, omen: { ...omen('ancient_fire_half', 'hits', 9, 6800, '日冕龙炎', 'Solar flare', 2), aoe: true } }],
     chargeOmen: { ...omen('ancient_fire_charge', 'damage', 350000, 6800, '熔金吐息', 'Corona breath'), aoe: true },
     drops: { weaponId: 'ancient_fire_sword', chance: 0.45, material: 'ancient_core', amount: 2 },
@@ -647,6 +669,10 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 6400000,
     attack: 3440,
     chargeMax: 3,
+    subParts: [
+      { id: 'radiant_wing_l', name: '圣晶屏障', opsName: 'Prism barrier bit', element: 'light', hpRatio: 0.25, attackRatio: 0.3, chargeMax: 3, role: 'shield' },
+      { id: 'radiant_wing_r', name: '光耀愈翼', opsName: 'Radiant mend wing', element: 'light', hpRatio: 0.22, attackRatio: 0.3, chargeMax: 3, role: 'heal' }
+    ],
     hpTriggers: [{ hpPct: 50, omen: { ...omen('ancient_light_half', 'burstChain', 2, 8560, '圣轮天罚', 'Halo edict'), aoe: true } }],
     chargeOmen: { ...omen('ancient_light_charge', 'dispel', 1, 8560, '耀翼斩击', 'Bright wing'), aoe: true },
     drops: { weaponId: 'ancient_light_spear', chance: 0.45, material: 'ancient_core', amount: 2 },
@@ -683,6 +709,10 @@ export const RAIDS: readonly RaidDef[] = [
     hp: 16000000,
     attack: 4200,
     chargeMax: 2,
+    subParts: [
+      { id: 'sov_wing_heal', name: '圣辉之翼', opsName: 'Mend wing node', element: 'light', hpRatio: 0.25, attackRatio: 0.3, chargeMax: 3, role: 'heal' },
+      { id: 'sov_wing_atk', name: '裁决之翼', opsName: 'Verdict wing node', element: 'dark', hpRatio: 0.25, attackRatio: 0.45, chargeMax: 2, role: 'atk' }
+    ],
     hpTriggers: [
       { hpPct: 75, omen: { ...omen('sovereign_75', 'dispel', 1, 9800, '双翼圣律', 'Twin decree'), aoe: true, noPotion: 2 } },
       { hpPct: 50, omen: { ...omen('sovereign_50', 'hits', 10, 9800, '光暗交锋', 'Dual edge', 2), aoe: true, noPotion: 2 } },
@@ -713,6 +743,10 @@ export const RAIDS: readonly RaidDef[] = [
     attack: 4600,
     chargeMax: 2,
     hitShield: 10,
+    subParts: [
+      { id: 'ult_wing_shield', name: '虚空魔翼', opsName: 'Void ward wing', element: 'dark', hpRatio: 0.24, attackRatio: 0.35, chargeMax: 3, role: 'shield' },
+      { id: 'ult_eye_atk', name: '终末之眼', opsName: 'Doomsday eye bit', element: 'dark', hpRatio: 0.2, attackRatio: 0.5, chargeMax: 2, role: 'atk' }
+    ],
     hpTriggers: [75, 50, 25].map((p) => ({
       hpPct: p,
       omen: { ...omen(`ultimate_${p}`, 'hits', 10, 11000, '终末裁决', 'Doomsday pulse'), aoe: true, noPotion: 2, ...(p === 50 ? { hitShield: 10 } : {}) }
@@ -811,6 +845,10 @@ export const RAIDS: readonly RaidDef[] = [
     attack: 7200,
     chargeMax: 2,
     hitShield: 12,
+    subParts: [
+      { id: 'gen_halo', name: '创世光环', opsName: 'Genesis halo bit', element: 'light', hpRatio: 0.22, attackRatio: 0.35, chargeMax: 3, role: 'shield' },
+      { id: 'gen_wings', name: '秩序双翼', opsName: 'Order wings bit', element: 'dark', hpRatio: 0.22, attackRatio: 0.4, chargeMax: 2, role: 'heal' }
+    ],
     hpTriggers: [75, 50, 25, 10].map((p) => ({
       hpPct: p,
       omen: { ...omen(`genesis_${p}`, 'burstChain', 2, 16000, '星环终律', 'Zero decree'), aoe: true, ...(p === 50 ? { hitShield: 12 } : {}) }

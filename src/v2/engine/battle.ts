@@ -1,6 +1,6 @@
 import { error } from './errors'
 import { buildGridV2, chargeForHits, resolveGridHit, rollNormalHits, type GridAura, type GridV2 } from '../../engine/grid-v2'
-import type { WeaponKind } from '../../content/elements'
+import { ELEMENT_META, type ElementType, type WeaponKind } from '../../content/elements'
 import { ALLY_BY_ID, getAllyCombatKit, getMainhandOugiBonus } from '../content/allies'
 import { CLASS_BY_ID, type SkillEffect } from '../content/classes'
 import { getEndlessScaling, RAID_BY_ID, type OmenDef } from '../content/raids'
@@ -13,8 +13,16 @@ import { grantAllyXp, grantPlayerAndClassXp, updateRaidProgress } from './progre
 
 const MAX_BATTLE_LOGS = 20
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
-const normalizeBattleSpeed = (v: unknown): 0.5 | 1 | 2 | 3 =>
-  v === 0.5 || v === 2 || v === 3 ? v : 1
+const normalizeBattleSpeed = (v: unknown): 0.25 | 0.5 | 1 | 2 | 3 =>
+  v === 0.25 || v === 0.5 || v === 2 || v === 3 ? v : 1
+const ELEMENT_DEBUFF: Record<ElementType, string> = {
+  fire: 'burn',
+  water: 'slow',
+  earth: 'blind',
+  wind: 'poison',
+  light: 'no_heal',
+  dark: 'curse'
+}
 const omen = (o: OmenDef, kind: 'hp' | 'charge') => ({ id: o.id, kind, cancelRule: o.cancelRule, damage: o.damage, hits: o.hits, ...(o.aoe ? { aoe: true } : {}), progress: 0 })
 const advance = (b: V2BattleState, kind: 'hits' | 'damage' | 'burstChain' | 'dispel', n: number) => {
   if (b.pendingOmen?.cancelRule.kind === kind) b.pendingOmen.progress += n
@@ -145,6 +153,24 @@ export function startRaidBattle(
     noPotion: 0,
     hitShield: raid.hitShield ?? 0
   }
+  b.subParts = (raid.subParts ?? []).map((sp) => {
+    const spHp = Math.max(1000, Math.round(bossHp * sp.hpRatio))
+    const spAtk = Math.max(80, Math.round(bossAtk * sp.attackRatio))
+    return {
+      id: sp.id,
+      name: sp.name,
+      opsName: sp.opsName,
+      element: sp.element,
+      hp: spHp,
+      maxHp: spHp,
+      attack: spAtk,
+      charge: 0,
+      chargeMax: sp.chargeMax,
+      role: sp.role
+    }
+  })
+  const prioritySubIdx = b.subParts.findIndex((sp) => sp.role === 'shield' || sp.role === 'heal')
+  b.targetIndex = prioritySubIdx >= 0 ? prioritySubIdx + 1 : 0
   pushBattleLog(b, now, `开始挑战 ${raid.name}${startNoteZh}`, `Started ${raid.opsName}${startNoteOps}`, 'info')
   return { player: p, battle: b }
 }
@@ -154,6 +180,8 @@ export function stopRaidBattle(battle: V2BattleState, now = 0): V2BattleState {
   const prev = b.activeRaidId ? RAID_BY_ID[b.activeRaidId] : null
   b.activeRaidId = null
   b.boss = null
+  b.subParts = []
+  b.targetIndex = 0
   b.units = []
   b.pendingOmen = null
   b.triggeredHpMarks = []
@@ -173,20 +201,71 @@ export function stopRaidBattle(battle: V2BattleState, now = 0): V2BattleState {
   return b
 }
 
-function applyBossHit(b: V2BattleState, rawDamage: number, now: number): number {
+export function setBattleTarget(battle: V2BattleState, targetIndex: number): V2BattleState {
+  const b = copy(battle)
+  if (!available(b)) throw error('Battle unavailable')
+  if (!Number.isInteger(targetIndex) || targetIndex < 0) throw error('Invalid target')
+  if (targetIndex === 0) {
+    b.targetIndex = 0
+    return b
+  }
+  const sub = b.subParts?.[targetIndex - 1]
+  if (!sub || sub.hp <= 0) throw error('Invalid target')
+  b.targetIndex = targetIndex
+  return b
+}
+
+function nextAutoTargetIndex(b: V2BattleState): number {
+  const parts = b.subParts ?? []
+  const pIdx = parts.findIndex((sp) => sp.hp > 0 && (sp.role === 'shield' || sp.role === 'heal'))
+  if (pIdx >= 0) return pIdx + 1
+  return 0
+}
+
+function applyBossHit(b: V2BattleState, rawDamage: number, now: number, allowSplash = false): number {
   const boss = b.boss!
+  const parts = b.subParts ?? []
+  const tIdx = b.targetIndex ?? 0
+  const targetSub = tIdx >= 1 ? parts[tIdx - 1] : null
+
+  if (targetSub && targetSub.hp > 0) {
+    const actual = Math.max(0, Math.round(rawDamage))
+    targetSub.hp = Math.max(0, targetSub.hp - actual)
+    if (targetSub.hp === 0) {
+      pushBattleLog(b, now, `已击破子体：${targetSub.name}！`, `Sub-unit destroyed: ${targetSub.opsName}!`, 'good')
+      b.targetIndex = nextAutoTargetIndex(b)
+    }
+    if (allowSplash) {
+      const splash = Math.max(1, Math.round(rawDamage * 0.4))
+      boss.hp = Math.max(0, boss.hp - splash)
+      for (const sp of parts) {
+        if (sp !== targetSub && sp.hp > 0) sp.hp = Math.max(0, sp.hp - splash)
+      }
+    }
+    return actual
+  }
+
+  const shieldPartAlive = parts.some((sp) => sp.hp > 0 && sp.role === 'shield')
+  const partMitigated = shieldPartAlive ? rawDamage * 0.65 : rawDamage
+  let actual: number
   if ((boss.hitShield ?? 0) > 0) {
-    const actual = Math.max(1, Math.round(rawDamage * 0.4))
+    actual = Math.max(1, Math.round(partMitigated * 0.4))
     boss.hitShield = Math.max(0, (boss.hitShield ?? 0) - 1)
     boss.hp = Math.max(0, boss.hp - actual)
     if (boss.hitShield === 0) {
       boss.vulnerable = Math.max(boss.vulnerable, 2)
       pushBattleLog(b, now, '计数盾已击破！敌方易伤 2 回合', 'Hit shield broken! Boss vulnerable 2T', 'good')
     }
-    return actual
+  } else {
+    actual = Math.max(0, Math.round(partMitigated))
+    boss.hp = Math.max(0, boss.hp - actual)
   }
-  const actual = Math.max(0, Math.round(rawDamage))
-  boss.hp = Math.max(0, boss.hp - actual)
+  if (allowSplash) {
+    const splash = Math.max(1, Math.round(rawDamage * 0.4))
+    for (const sp of parts) {
+      if (sp.hp > 0) sp.hp = Math.max(0, sp.hp - splash)
+    }
+  }
   return actual
 }
 
@@ -301,15 +380,43 @@ function effects(
           const u = b.units[i]
           if (!u || u.hp <= 0) continue
           u.shield += e.amount
-          affectedUnits.push({ index: i, tagZh: `+盾${e.amount}`, tagOps: `+SHD ${e.amount}`, tone: 'buff' })
+          affectedUnits.push({ index: i, tagZh: `+白盾${e.amount}`, tagOps: `+SHD ${e.amount}`, tone: 'buff' })
         }
-        zhParts.push(`${e.target === 'all' ? '全队' : `#${unitIndex + 1}`}护盾+${e.amount}`)
+        zhParts.push(`${e.target === 'all' ? '全队' : `#${unitIndex + 1}`}白盾+${e.amount}`)
         opsParts.push(`${e.target === 'all' ? 'Squad ' : `#${unitIndex + 1} `}Shield+${e.amount}`)
+        break
+      case 'elemShield': {
+        const elZh = ELEMENT_META[boss.element]?.zh ?? boss.element
+        const elEn = ELEMENT_META[boss.element]?.en ?? boss.element
+        const pctNum = Math.round(e.amount * 100)
+        for (const i of idxs) {
+          const u = b.units[i]
+          if (!u || u.hp <= 0) continue
+          u.elemShield = { element: boss.element, reduce: Math.min(0.8, e.amount), turns: 2 }
+          affectedUnits.push({ index: i, tagZh: `${elZh}盾-${pctNum}%`, tagOps: `${elEn}Shd-${pctNum}%`, tone: 'buff' })
+        }
+        zhParts.push(`${e.target === 'all' ? '全队' : `#${unitIndex + 1}`}${elZh}属性盾-${pctNum}%`)
+        opsParts.push(`${e.target === 'all' ? 'Squad ' : `#${unitIndex + 1} `}${elEn} guard -${pctNum}%`)
+        break
+      }
+      case 'invincible':
+        for (const i of idxs) {
+          const u = b.units[i]
+          if (!u || u.hp <= 0) continue
+          u.invincible = Math.max(u.invincible ?? 0, e.amount)
+          affectedUnits.push({ index: i, tagZh: `无敌${e.amount}回`, tagOps: `Invuln ${e.amount}T`, tone: 'buff' })
+        }
+        zhParts.push(`${e.target === 'all' ? '全队' : `#${unitIndex + 1}`}无敌盾${e.amount}回`)
+        opsParts.push(`${e.target === 'all' ? 'Squad ' : `#${unitIndex + 1} `}Invuln ${e.amount}T`)
         break
       case 'heal': {
         for (const i of idxs) {
           const u = b.units[i]
           if (!u || u.hp <= 0) continue
+          if (u.debuffs.includes('no_heal')) {
+            affectedUnits.push({ index: i, tagZh: '禁疗!', tagOps: 'NO_HEAL', tone: 'debuff' })
+            continue
+          }
           const before = u.hp
           const healAmt = Math.round(u.maxHp * e.amount)
           u.hp = Math.min(u.maxHp, u.hp + healAmt)
@@ -475,14 +582,27 @@ export function queueGuardAll(battle: V2BattleState): V2BattleState {
   return b
 }
 
-function strike(b: V2BattleState, index: number, amount: number, lowHpDefense: number): void {
+function strike(
+  b: V2BattleState,
+  index: number,
+  amount: number,
+  lowHpDefense: number,
+  attackElement?: ElementType
+): boolean {
   const u = b.units[index]
-  if (!u || u.hp <= 0) return
+  if (!u || u.hp <= 0) return false
+  if ((u.invincible ?? 0) > 0) {
+    return false
+  }
   if (u.evade > 0) {
     u.evade--
-    return
+    return false
   }
-  let damage = Math.round(amount * (u.guard || b.guardAllQueued ? 0.3 : 1) / (1 + lowHpDefense * (1 - u.hp / u.maxHp)))
+  const elemCut =
+    u.elemShield && u.elemShield.turns > 0 && attackElement && u.elemShield.element === attackElement
+      ? 1 - Math.min(0.8, u.elemShield.reduce)
+      : 1
+  let damage = Math.round(amount * elemCut * (u.guard || b.guardAllQueued ? 0.3 : 1) / (1 + lowHpDefense * (1 - u.hp / u.maxHp)))
   const absorbed = Math.min(u.shield, damage)
   u.shield -= absorbed
   damage -= absorbed
@@ -492,6 +612,7 @@ function strike(b: V2BattleState, index: number, amount: number, lowHpDefense: n
   } else {
     u.hp = Math.max(0, u.hp - damage)
   }
+  return true
 }
 
 export function getDropRateMultiplier(player: V2PlayerState, auraSpeedBonus = 0): number {
@@ -620,7 +741,7 @@ export function executeBattleTurn(
   let chainDamage = 0
   if (bursts >= 2) {
     const chainRaw = burstDamage * (bursts === 2 ? 0.25 : bursts === 3 ? 0.5 : 1)
-    const d = applyBossHit(b, chainRaw, now)
+    const d = applyBossHit(b, chainRaw, now, true)
     chainDamage = d
     advance(b, 'damage', d)
     advance(b, 'burstChain', bursts)
@@ -657,6 +778,24 @@ export function executeBattleTurn(
 
   boss.noPotion = Math.max(0, boss.noPotion - 1)
   const bossAtkMult = boss.buffs.includes('atk_up') ? 1.25 : 1
+  for (let uIdx = 0; uIdx < b.units.length; uIdx++) {
+    const u = b.units[uIdx]
+    if (u.hp > 0) {
+      if (u.debuffs.includes('regen')) {
+        u.hp = Math.min(u.maxHp, u.hp + Math.max(1, Math.round(u.maxHp * 0.05)))
+      }
+      if (uIdx > 0) {
+        const regenPct = getAllyCombatKit(u.id).passives.reduce((sum, pas) => sum + (pas.regenPct ?? 0), 0)
+        if (regenPct > 0) {
+          u.hp = Math.min(u.maxHp, u.hp + Math.max(1, Math.round(u.maxHp * regenPct)))
+        }
+      }
+      if (u.debuffs.includes('burn') || u.debuffs.includes('poison')) {
+        const dotDmg = Math.max(1, Math.round(u.maxHp * 0.05))
+        u.hp = Math.max(1, u.hp - dotDmg)
+      }
+    }
+  }
   let bossHit: { aoe: boolean; targets: number[]; omenZh?: string; omenOps?: string } | undefined
   if (boss.hp > 0) {
     if (b.pendingOmen) {
@@ -664,9 +803,17 @@ export function executeBattleTurn(
       const target = b.units.findIndex((u) => u.hp > 0 && u.taunt > 0)
       const alive = b.units.map((u, i) => (u.hp > 0 ? i : -1)).filter((i) => i >= 0)
       const targets = pending.aoe ? alive : [target >= 0 ? target : alive[Math.floor(rng() * alive.length)]]
+      const omenDebuff = ELEMENT_DEBUFF[boss.element]
       for (const index of targets) {
+        let landed = false
         for (let n = 0; n < pending.hits; n++) {
-          strike(b, index, pending.damage * bossAtkMult * (1 - boss.attackDown), grid.lowHpDefense)
+          if (strike(b, index, pending.damage * bossAtkMult * (1 - boss.attackDown), grid.lowHpDefense, boss.element)) {
+            landed = true
+          }
+        }
+        const hitUnit = b.units[index]
+        if (landed && hitUnit && hitUnit.hp > 0 && omenDebuff && !hitUnit.debuffs.includes(omenDebuff)) {
+          hitUnit.debuffs.push(omenDebuff)
         }
       }
       if (pending.kind === 'charge') boss.charge = 0
@@ -695,24 +842,46 @@ export function executeBattleTurn(
           b,
           targetIdx,
           boss.attack * bossAtkMult * (1 - boss.attackDown),
-          grid.lowHpDefense
+          grid.lowHpDefense,
+          boss.element
         )
       }
       boss.charge = Math.min(boss.chargeMax, boss.charge + 1)
+    }
+    // Living sub-parts act after Main Boss
+    for (const sp of b.subParts ?? []) {
+      if (sp.hp <= 0) continue
+      if (sp.role === 'heal') {
+        const healAmt = Math.max(100, Math.round(boss.maxHp * 0.03))
+        boss.hp = Math.min(boss.maxHp, boss.hp + healAmt)
+        pushBattleLog(b, now, `${sp.name} 为本体回复 ${healAmt} 生命`, `${sp.opsName} healed main +${healAmt}`, 'warn')
+      } else if (sp.role === 'atk') {
+        sp.charge = Math.min(sp.chargeMax, sp.charge + 1)
+        const alive = b.units.map((u, i) => (u.hp > 0 ? i : -1)).filter((i) => i >= 0)
+        if (alive.length > 0) {
+          const taunt = b.units.findIndex((u) => u.hp > 0 && u.taunt > 0)
+          const tIdx = taunt >= 0 ? taunt : alive[Math.floor(rng() * alive.length)]
+          const isBurstSub = sp.charge >= sp.chargeMax
+          if (isBurstSub) sp.charge = 0
+          strike(b, tIdx, sp.attack * (isBurstSub ? 1.5 : 1) * (1 - boss.attackDown), grid.lowHpDefense, sp.element)
+        }
+      }
     }
     if (!cancelled) {
       const trigger = raid.hpTriggers.find((t) => boss.hp / boss.maxHp <= t.hpPct / 100 && !b.triggeredHpMarks.includes(t.hpPct))
       if (trigger) {
         b.triggeredHpMarks.push(trigger.hpPct)
         b.pendingOmen = omen(trigger.omen, 'hp')
+        const phaseNow = b.triggeredHpMarks.length + 1
+        const phaseTotal = raid.hpTriggers.length + 1
         if (trigger.omen.hitShield) {
           boss.hitShield = Math.max(boss.hitShield ?? 0, trigger.omen.hitShield)
         }
         pushBattleLog(
           b,
           now,
-          `预警触发：${trigger.omen.aoe ? '[全体] ' : '[单体] '}${trigger.omen.name}${trigger.omen.hitShield ? `（计数盾 ${trigger.omen.hitShield} 层）` : ''}`,
-          `Alert: ${trigger.omen.aoe ? '[AOE] ' : '[1T] '}${trigger.omen.opsName}${trigger.omen.hitShield ? ` (shield ${trigger.omen.hitShield})` : ''}`,
+          `阶段 P${phaseNow}/${phaseTotal} 预警：${trigger.omen.aoe ? '[全体] ' : '[单体] '}${trigger.omen.name}${trigger.omen.hitShield ? `（计数盾 ${trigger.omen.hitShield} 层）` : ''}`,
+          `Phase P${phaseNow}/${phaseTotal} alert: ${trigger.omen.aoe ? '[AOE] ' : '[1T] '}${trigger.omen.opsName}${trigger.omen.hitShield ? ` (shield ${trigger.omen.hitShield})` : ''}`,
           'warn'
         )
       } else if (boss.charge >= boss.chargeMax) {
@@ -742,23 +911,13 @@ export function executeBattleTurn(
 
   for (let uIdx = 0; uIdx < b.units.length; uIdx++) {
     const u = b.units[uIdx]
-    if (u.hp > 0) {
-      if (u.debuffs.includes('regen')) {
-        u.hp = Math.min(u.maxHp, u.hp + Math.max(1, Math.round(u.maxHp * 0.05)))
-      }
-      if (uIdx > 0) {
-        const regenPct = getAllyCombatKit(u.id).passives.reduce((sum, pas) => sum + (pas.regenPct ?? 0), 0)
-        if (regenPct > 0) {
-          u.hp = Math.min(u.maxHp, u.hp + Math.max(1, Math.round(u.maxHp * regenPct)))
-        }
-      }
-      if (u.debuffs.includes('burn')) {
-        const burnDmg = Math.max(1, Math.round(u.maxHp * 0.05))
-        u.hp = Math.max(1, u.hp - burnDmg)
-      }
-    }
     u.guard = false
     u.taunt = Math.max(0, u.taunt - 1)
+    if ((u.invincible ?? 0) > 0) u.invincible = Math.max(0, (u.invincible ?? 0) - 1)
+    if (u.elemShield && u.elemShield.turns > 0) {
+      u.elemShield.turns -= 1
+      if (u.elemShield.turns <= 0) u.elemShield = null
+    }
     u.skillCds = u.skillCds.map((x) => Math.max(0, x - 1))
   }
   b.guardAllQueued = false
@@ -768,8 +927,9 @@ export function executeBattleTurn(
 
   if (boss.hp <= 0) {
     b.result = 'won'
+    for (const sp of b.subParts ?? []) sp.hp = 0
     const spd = normalizeBattleSpeed(p.settings.battleSpeed)
-    b.respawnMs = Math.max(400, Math.round(2200 / spd))
+    b.respawnMs = Math.max(500, Math.round(2600 / spd))
     const isFirstClear = (b.raidClears[raid.id] ?? 0) === 0
     b.raidClears[raid.id] = (b.raidClears[raid.id] ?? 0) + 1
     const activePresetForXp = r.presets[r.activePresetIndex]
@@ -780,6 +940,15 @@ export function executeBattleTurn(
     }
     p.gold += raid.gold
     p.materials[raid.drops.material] = (p.materials[raid.drops.material] ?? 0) + raid.drops.amount
+    const lootSummary: NonNullable<V2BattleState['lastVictoryLoot']> = {
+      at: now,
+      raidId: raid.id,
+      gold: raid.gold,
+      xp: raid.xp,
+      materialId: raid.drops.material,
+      materialAmount: raid.drops.amount,
+      ...(isFirstClear ? { firstClearChest: true } : {})
+    }
     let dropTextZh = ''
     let dropTextOps = ''
     if (isFirstClear) {
@@ -807,18 +976,22 @@ export function executeBattleTurn(
       const added = addWeapon(p, r, [uid, droppedWeaponId, 0, 1, null, 0, null, null], wDef?.rarity)
       p = added.player
       r = added.roster
+      lootSummary.weaponId = droppedWeaponId
+      lootSummary.weaponSalvaged = added.salvaged
       const wName = wDef?.name ?? droppedWeaponId
       if (added.salvaged) {
-        dropTextZh = `，掉落${wName}（已自动分解）`
-        dropTextOps = `, drop ${droppedWeaponId} (auto-salvaged)`
+        dropTextZh += `，掉落${wName}（已自动分解）`
+        dropTextOps += `, drop ${droppedWeaponId} (auto-salvaged)`
       } else {
-        dropTextZh = `，掉落${wName}`
-        dropTextOps = `, drop ${droppedWeaponId}`
+        dropTextZh += `，掉落${wName}`
+        dropTextOps += `, drop ${droppedWeaponId}`
       }
     }
     if (raid.summonDropId && rng() < Math.min(0.5, (raid.summonDropChance ?? 0.08) * dropMult)) {
       const sDef = SUMMON_BY_ID[raid.summonDropId]
       const alreadyOwned = r.summons.some((x) => x[0] === raid.summonDropId)
+      lootSummary.summonId = raid.summonDropId
+      lootSummary.summonConverted = alreadyOwned
       if (alreadyOwned) {
         p.materials.summon_stone = (p.materials.summon_stone ?? 0) + 1
         dropTextZh += `，${sDef?.name ?? raid.summonDropId}转化为召唤突破石+1`
@@ -833,16 +1006,19 @@ export function executeBattleTurn(
       const clearedLayer = Math.max(1, b.tribulationLayer || 1)
       const dustGain = Math.min(200, 10 + clearedLayer * 2)
       p.stardust += dustGain
+      lootSummary.stardust = dustGain
       dropTextZh += `，星尘+${dustGain}`
       dropTextOps += `, dust+${dustGain}`
       if (clearedLayer % 5 === 0) {
         p.focusChests = Math.min(999, p.focusChests + 1)
+        lootSummary.endlessChest = true
         dropTextZh += `，专注宝箱+1`
         dropTextOps += `, crate+1`
       }
       b.tribulationBestLayer = Math.max(b.tribulationBestLayer, clearedLayer)
       b.tribulationLayer = clearedLayer + 1
     }
+    b.lastVictoryLoot = lootSummary
     pushBattleLog(
       b,
       now,
@@ -854,7 +1030,7 @@ export function executeBattleTurn(
   } else if (b.units.every((u) => u.hp <= 0)) {
     b.result = 'lost'
     const spd = normalizeBattleSpeed(p.settings.battleSpeed)
-    b.respawnMs = Math.max(400, Math.round(2200 / spd))
+    b.respawnMs = Math.max(500, Math.round(2600 / spd))
     pushBattleLog(b, now, `队伍战败，正在重整`, `Party wiped, regrouping`, 'bad')
   }
   return { player: p, roster: r, battle: b }
@@ -940,8 +1116,8 @@ export function stepBattleTick(
   let steps = 0
   const battleSpeed = normalizeBattleSpeed(p.settings.battleSpeed)
   const speedScale = (1 + Math.max(0, auraSpeedBonus)) * battleSpeed
-  const skillStepMs = Math.max(160, Math.round(1200 / speedScale))
-  const attackStepMs = Math.max(360, Math.round(2400 / speedScale))
+  const skillStepMs = Math.max(180, Math.round(1500 / speedScale))
+  const attackStepMs = Math.max(400, Math.round(2800 / speedScale))
   while (time > 0 && steps++ < 10000) {
     if (b.result) {
       const used = Math.min(time, b.respawnMs)

@@ -13,6 +13,8 @@ export type SkillEffect = {
     | 'endure'
     | 'evade'
     | 'shield'
+    | 'elemShield'
+    | 'invincible'
     | 'heal'
     | 'revive'
     | 'charge'
@@ -65,7 +67,10 @@ export const CLASSES: readonly ClassDef[] = [
         { kind: 'defenseDown', amount: 0.2 }
       ]),
       s('rally', '鼓舞', 'Boost', 'yellow', 5, [{ kind: 'charge', amount: 20, target: 'all' }]),
-      s('brace', '护盾', 'Buffer', 'yellow', 5, [{ kind: 'shield', amount: 300, target: 'all' }])
+      s('brace', '护盾', 'Buffer', 'yellow', 5, [
+        { kind: 'shield', amount: 300, target: 'all' },
+        { kind: 'elemShield', amount: 0.25, target: 'all' }
+      ])
     ]
   },
   {
@@ -121,9 +126,13 @@ export const CLASSES: readonly ClassDef[] = [
         { kind: 'taunt', amount: 2 },
         { kind: 'shield', amount: 600 }
       ]),
-      s('last', '免死', 'Failover', 'yellow', 7, [{ kind: 'endure', amount: 1 }]),
-      s('barrier', '全队护盾', 'Shared buffer', 'yellow', 6, [
-        { kind: 'shield', amount: 400, target: 'all' }
+      s('last', '无敌壁垒', 'Failover', 'yellow', 7, [
+        { kind: 'endure', amount: 1 },
+        { kind: 'invincible', amount: 1 }
+      ]),
+      s('barrier', '全队属性盾', 'Shared buffer', 'yellow', 6, [
+        { kind: 'shield', amount: 400, target: 'all' },
+        { kind: 'elemShield', amount: 0.5, target: 'all' }
       ])
     ]
   },
@@ -246,7 +255,8 @@ export const CLASSES: readonly ClassDef[] = [
         { kind: 'shield', amount: 900, target: 'all' },
         { kind: 'taunt', amount: 2 }
       ]),
-      s('aegis_oath', '不屈誓约', 'Failover oath', 'yellow', 7, [
+      s('aegis_oath', '圣殿无敌', 'Failover oath', 'yellow', 7, [
+        { kind: 'invincible', amount: 1, target: 'all' },
         { kind: 'endure', amount: 1 },
         { kind: 'cleanse', amount: 1, target: 'all' }
       ]),

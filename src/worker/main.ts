@@ -252,8 +252,11 @@ export class V2WorkerRuntime {
       b.activeRaidId || '', b.turn, b.result || '',
       b.lastAction?.at || 0, b.logs?.length || 0,
       boss ? `${boss.hp}:${boss.charge}:${boss.hitShield || 0}:${boss.defenseDown}:${boss.attackDown}:${boss.vulnerable}:${boss.noPotion}:${boss.buffs.length}` : '',
+      (b.subParts || []).map((sp) => `${sp.hp}:${sp.charge}`).join(','),
+      b.targetIndex || 0,
+      b.lastVictoryLoot?.at || 0,
       b.pendingOmen ? `${b.pendingOmen.id}:${Math.round(b.pendingOmen.progress)}` : '',
-      b.units.map((u) => `${u.hp}:${u.charge}:${u.shield}:${u.skillCds.join(',')}`).join(';'),
+      b.units.map((u) => `${u.hp}:${u.charge}:${u.shield}:${u.invincible || 0}:${u.elemShield?.turns || 0}:${u.debuffs.length}:${u.skillCds.join(',')}`).join(';'),
       this.getActiveWorktreeCount()
     ].join('|')
   }

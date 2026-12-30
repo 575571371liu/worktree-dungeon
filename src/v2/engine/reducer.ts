@@ -15,6 +15,7 @@ import {
   useBattlePotion,
   toggleGuardUnit,
   queueGuardAll,
+  setBattleTarget,
   executeBattleTurn,
   stepBattleTick
 } from './battle'
@@ -149,6 +150,14 @@ export function dispatchV2Action(
     case 'battle.turn': {
       ;({ player: s.player, roster: s.roster, battle: s.battle } = executeBattleTurn(s.player, s.roster, s.battle, rng, now))
       message = { zh: '回合已推进。', ops: 'Turn advanced.' }
+      break
+    }
+    case 'battle.target': {
+      s.battle = setBattleTarget(s.battle, action.targetIndex)
+      const sub = action.targetIndex > 0 ? s.battle.subParts?.[action.targetIndex - 1] : null
+      message = sub
+        ? { zh: `已锁定目标：${sub.name}`, ops: `Target locked: ${sub.opsName}` }
+        : { zh: '已锁定目标：Boss 本体', ops: 'Target locked: Main Boss' }
       break
     }
     case 'battle.fa': {

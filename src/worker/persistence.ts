@@ -160,7 +160,7 @@ function normalizePlayer(raw: Record<string, unknown>, base: V2PlayerState, now:
       holdOugi: typeof settingsRaw.holdOugi === 'boolean' ? settingsRaw.holdOugi : base.settings.holdOugi,
       faEnabled: typeof settingsRaw.faEnabled === 'boolean' ? settingsRaw.faEnabled : base.settings.faEnabled,
       battleSpeed:
-        settingsRaw.battleSpeed === 0.5 || settingsRaw.battleSpeed === 2 || settingsRaw.battleSpeed === 3
+        settingsRaw.battleSpeed === 0.25 || settingsRaw.battleSpeed === 0.5 || settingsRaw.battleSpeed === 2 || settingsRaw.battleSpeed === 3
           ? settingsRaw.battleSpeed
           : 1
     },
@@ -238,12 +238,15 @@ function normalizeBattle(raw: Record<string, unknown>, base: V2BattleState): V2B
       blue: isFiniteNonNegative(potionsRaw.blue) ? Math.floor(potionsRaw.blue) : 0
     },
     boss: isPlainObject(raw.boss) ? (raw.boss as V2BattleState['boss']) : null,
+    subParts: Array.isArray(raw.subParts) ? (raw.subParts as V2BattleState['subParts']) : [],
+    targetIndex: isFiniteNonNegative(raw.targetIndex) ? Math.floor(raw.targetIndex) : 0,
     units: Array.isArray(raw.units) ? (raw.units as V2BattleState['units']) : [],
     summonCds: Array.isArray(raw.summonCds) && raw.summonCds.length === 6 ? (raw.summonCds as number[]) : Array(6).fill(0),
     pendingOmen: isPlainObject(raw.pendingOmen) ? (raw.pendingOmen as V2BattleState['pendingOmen']) : null,
     triggeredHpMarks: Array.isArray(raw.triggeredHpMarks) ? (raw.triggeredHpMarks as number[]) : [],
     result: raw.result === 'won' || raw.result === 'lost' ? raw.result : null,
-    logs: Array.isArray(raw.logs) ? (raw.logs as V2BattleState['logs']).slice(-20) : []
+    logs: Array.isArray(raw.logs) ? (raw.logs as V2BattleState['logs']).slice(-20) : [],
+    lastVictoryLoot: isPlainObject(raw.lastVictoryLoot) ? (raw.lastVictoryLoot as V2BattleState['lastVictoryLoot']) : null
   }
 }
 

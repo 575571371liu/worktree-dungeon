@@ -61,11 +61,54 @@ let battleInspectSkill = 0
 let lastAnimatedActionAt = 0
 let prevBattleSnap = null
 let bossBeatTimer = null
+let lootExpanded = true
+
+function fireDirectionalBeam(fromEl, toEl, tone = 'fx-beam-dmg') {
+  if (!fromEl || !toEl || opsMode() || typeof document === 'undefined') return
+  const r1 = fromEl.getBoundingClientRect()
+  const r2 = toEl.getBoundingClientRect()
+  if (!r1.width || !r2.width) return
+  let svg = document.getElementById('wd-fx-svg')
+  if (!svg) {
+    svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.id = 'wd-fx-svg'
+    svg.setAttribute('class', 'battle-fx-svg')
+    document.body.appendChild(svg)
+  }
+  const x1 = r1.left + r1.width / 2
+  const y1 = r1.top + (r1.top > r2.top ? 6 : r1.height - 6)
+  const x2 = r2.left + r2.width / 2
+  const y2 = r2.top + (r1.top > r2.top ? r2.height - 8 : 8)
+  const mx = (x1 + x2) / 2 + (x2 >= x1 ? 14 : -14)
+  const my = (y1 + y2) / 2
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', `M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`)
+  path.setAttribute('class', `fx-beam-path ${tone}`)
+  const len = Math.max(40, Math.round(Math.hypot(x2 - x1, y2 - y1) * 1.15))
+  path.style.strokeDasharray = String(len)
+  path.style.setProperty('--beam-len', String(len))
+  const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
+  dot.setAttribute('cx', String(x2))
+  dot.setAttribute('cy', String(y2))
+  dot.setAttribute('r', tone === 'fx-beam-burst' ? '5' : '3.5')
+  dot.setAttribute('class', `fx-beam-head ${tone}`)
+  svg.appendChild(path)
+  svg.appendChild(dot)
+  setTimeout(() => {
+    path.remove()
+    dot.remove()
+  }, 420)
+}
 
 function renderUnitBuffPills(u, idx, isGuarding, ops) {
   const pills = []
+  if ((u.invincible || 0) > 0) pills.push(`<span class="buff-pill bp-invuln">${tr(ops, '无敌', 'INV')}${u.invincible}${tr(ops, '回', 'T')}</span>`)
   if (isGuarding) pills.push(`<span class="buff-pill bp-guard">${tr(ops, '防-70%', 'GRD-70%')}</span>`)
-  if ((u.shield || 0) > 0) pills.push(`<span class="buff-pill bp-shield">${tr(ops, '盾', 'SHD')}${fmtNum(u.shield)}</span>`)
+  if (u.elemShield && u.elemShield.turns > 0) {
+    const elLbl = elementLabel(u.elemShield.element)
+    pills.push(`<span class="buff-pill bp-elemshd">${esc(elLbl)}${tr(ops, '盾', 'Shd')}-${Math.round((u.elemShield.reduce || 0) * 100)}%</span>`)
+  }
+  if ((u.shield || 0) > 0) pills.push(`<span class="buff-pill bp-shield">${tr(ops, '白盾', 'SHD')}${fmtNum(u.shield)}</span>`)
   if ((u.taunt || 0) > 0) pills.push(`<span class="buff-pill bp-taunt">${tr(ops, '嘲讽', 'TNT')}${u.taunt}</span>`)
   if ((u.endure || 0) > 0) pills.push(`<span class="buff-pill bp-endure">${tr(ops, '免死', 'END')}${u.endure}</span>`)
   if ((u.evade || 0) > 0) pills.push(`<span class="buff-pill bp-evade">${tr(ops, '闪避', 'EVD')}${u.evade}</span>`)
@@ -372,6 +415,38 @@ function renderBattleTab() {
       ].filter(Boolean)
     : []
 
+  const hpTriggers = bossRaid?.hpTriggers || []
+  const triggeredMarks = b.triggeredHpMarks || []
+  const phaseTotal = hpTriggers.length + 1
+  const phaseNow = Math.min(phaseTotal, triggeredMarks.length + 1)
+  const nextTrigger = hpTriggers.find((trDef) => !triggeredMarks.includes(trDef.hpPct))
+  const hpTicksHtml = hpTriggers.map((trDef) => {
+    const done = triggeredMarks.includes(trDef.hpPct)
+    return `<span class="boss-hp-tick ${done ? 'done' : ''}" style="left:${trDef.hpPct}%" title="${esc(`${trDef.hpPct}% ${labelOf(trDef.omen, ops, trDef.omen.id)}`)}"></span>`
+  }).join('')
+  const subParts = b.subParts || []
+  const targetIdx = b.targetIndex || 0
+  const hasShieldSub = subParts.some((sp) => sp.hp > 0 && sp.role === 'shield')
+  const roleLabel = (role) => role === 'shield' ? t('护盾翼-35%', 'Ward-35%') : role === 'heal' ? t('治愈翼+3%', 'Mend+3%') : t('攻伐翼', 'Strike')
+  const subPartsHtml = subParts.length
+    ? `<div class="subpart-grid">${subParts.map((sp, i) => {
+        const spPct = Math.max(0, Math.min(100, Math.round((sp.hp / Math.max(1, sp.maxHp)) * 100)))
+        const isTgt = targetIdx === i + 1 && sp.hp > 0
+        const dead = sp.hp <= 0
+        return `<button class="subpart-card ${isTgt ? 'targeted' : ''} ${dead ? 'dead' : ''}" data-act="battle-target" data-target="${i + 1}" data-live="sub-card-${i}" ${dead ? 'disabled' : ''}>
+          <div class="row-between" style="gap:4px">
+            <span class="ellipsis"><strong>${esc(ops ? sp.opsName : sp.name)}</strong></span>
+            <span class="muted mono nowrap" data-live="sub-tgt-${i}">${dead ? t('已击破', 'Down') : isTgt ? t('锁定', 'TGT') : roleLabel(sp.role)}</span>
+          </div>
+          <div class="bar"><div class="bar-fill bar-boss" data-live="sub-bar-${i}" style="width:${spPct}%"></div></div>
+          <div class="row-between muted mono" style="font-size:10px">
+            <span data-live="sub-hp-${i}">${fmtNum(sp.hp)}/${fmtNum(sp.maxHp)}</span>
+            <span data-live="sub-chg-${i}">${sp.role === 'atk' ? renderPips(sp.charge, sp.chargeMax) : roleLabel(sp.role)}</span>
+          </div>
+        </button>`
+      }).join('')}</div>`
+    : ''
+
   const statusSlotMeta = b.pendingOmen
     ? (() => {
         const ruleMeta = OMEN_RULE_LABELS[b.pendingOmen.cancelRule.kind]
@@ -391,11 +466,13 @@ function renderBattleTab() {
     : b.result
       ? {
           cls: 'boss-status-slot boss-status-result',
-          text: b.result === 'won' ? t('已胜利，准备下一轮…', 'Cleared, restarting…') : t('战败重整中…', 'Wiped, regrouping…')
+          text: b.result === 'won' ? t('讨伐成功！查看下方战利品结算，即将进入下一轮…', 'Cleared! Check loot below, restarting…') : t('战败重整中…', 'Wiped, regrouping…')
         }
       : {
           cls: 'boss-status-slot boss-status-idle',
-          text: t('交战中 · Boss 普攻 [单体]', 'Engaged · Boss normal [1T]')
+          text: nextTrigger
+            ? `${t('下个血线', 'Next HP')}: ${nextTrigger.hpPct}% ${nextTrigger.omen.aoe ? t('[全体] ', '[AOE] ') : t('[单体] ', '[1T] ')}${labelOf(nextTrigger.omen, ops, nextTrigger.omen.id)}`
+            : t('交战中 · Boss 普攻 [单体]', 'Engaged · Boss normal [1T]')
         }
   const statusSlotHtml = `<div class="${statusSlotMeta.cls}" data-live="boss-status">${esc(statusSlotMeta.text)}</div>`
 
@@ -431,17 +508,23 @@ function renderBattleTab() {
           ${spriteHtml(`assets/bosses/${b.activeRaidId}.png`, 'sprite-boss')}
           <div style="min-width:0;flex:1">
             <div class="row-between">
-              <div class="ellipsis"><strong>${esc(labelOf(bossRaid, ops, b.activeRaidId))}${bossRaid?.endless ? ` L${curLayer}` : ''}</strong> <span class="badge">${esc(elementLabel(boss.element))}</span></div>
+              <div class="ellipsis" style="display:flex;align-items:center;gap:4px;min-width:0">
+                <strong class="ellipsis">${esc(labelOf(bossRaid, ops, b.activeRaidId))}${bossRaid?.endless ? ` L${curLayer}` : ''}</strong>
+                <span class="badge">${esc(elementLabel(boss.element))}</span>
+                ${phaseTotal > 1 ? `<span class="phase-pill mono" data-live="boss-phase">P${phaseNow}/${phaseTotal}</span>` : ''}
+                ${subParts.length ? `<button class="btn btn-xs ${targetIdx === 0 ? 'btn-primary' : ''}" data-act="battle-target" data-target="0" data-live="boss-main-tgt">${targetIdx === 0 ? t('锁定本体', 'Main TGT') : t('切本体', 'Main')}</button>` : ''}
+              </div>
               <div class="mono nowrap" data-live="boss-hp-txt">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
             </div>
-            <div class="bar" style="margin:5px 0"><div class="bar-fill bar-boss" data-live="boss-hp-bar" style="width:${bossHpPct}%"></div></div>
+            <div class="boss-hp-wrap"><div class="bar"><div class="bar-fill bar-boss" data-live="boss-hp-bar" style="width:${bossHpPct}%"></div></div>${hpTicksHtml}</div>
             <div class="row-between" style="gap:8px">
               <div class="pips nowrap" data-live="boss-pips">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
-              <div class="muted ellipsis" data-live="boss-buffs">${bossBuffs.length ? esc(bossBuffs.join(' · ')) : t('无状态', 'No effects')}</div>
+              <div class="muted ellipsis" data-live="boss-buffs">${[hasShieldSub ? t('护盾翼减伤-35%', 'Ward -35%') : '', ...bossBuffs].filter(Boolean).length ? esc([hasShieldSub ? t('护盾翼减伤-35%', 'Ward -35%') : '', ...bossBuffs].filter(Boolean).join(' · ')) : t('无状态', 'No effects')}</div>
             </div>
             <div class="boss-fx-line ${bossFxTone}" data-live="boss-fx">${esc(bossImpactText)}</div>
           </div>
         </div>
+        ${subPartsHtml}
         ${statusSlotHtml}
       </div>`
     : `<div class="card"><div class="muted">${t('当前待命，请选择副本后开战。', 'Idle. Select a raid and start.')}</div></div>`
@@ -450,12 +533,12 @@ function renderBattleTab() {
   const blueDisabled = !boss || b.result || b.potionsLeft.blue <= 0 || boss.noPotion > 0 || !b.units.some((u) => u.hp > 0 && u.hp < u.maxHp)
 
   const rawSpd = p.settings?.battleSpeed
-  const curSpeed = rawSpd === 0.5 || rawSpd === 2 || rawSpd === 3 ? rawSpd : 1
+  const curSpeed = rawSpd === 0.25 || rawSpd === 0.5 || rawSpd === 2 || rawSpd === 3 ? rawSpd : 1
   const controlBar = `
     <div class="card">
       <div class="row">
         <button class="btn btn-sm ${b.faEnabled ? 'btn-active' : ''}" data-act="toggle-fa">FA: ${b.faEnabled ? t('开', 'ON') : t('关', 'OFF')}</button>
-        <button class="btn btn-sm ${curSpeed !== 1 ? 'btn-active' : ''}" data-act="cycle-speed" title="${t('切换速度: 0.5× / 1× / 2× / 3×', 'Cycle speed: 0.5x / 1x / 2x / 3x')}">${t('速度', 'Spd')}: ${curSpeed}×</button>
+        <button class="btn btn-sm ${curSpeed !== 1 ? 'btn-active' : ''}" data-act="cycle-speed" title="${t('切换速度: 0.25× / 0.5× / 1× / 2× / 3×', 'Cycle speed: 0.25x / 0.5x / 1x / 2x / 3x')}">${t('速度', 'Spd')}: ${curSpeed}×</button>
         <button class="btn btn-sm ${b.holdOugi ? 'btn-active' : ''}" data-act="toggle-hold">${b.holdOugi ? t('必杀: 留槽', 'Burst: Hold') : t('必杀: 自动', 'Burst: Auto')}</button>
         <button class="btn btn-sm ${b.guardAllQueued ? 'btn-active' : ''}" data-act="guard-all" data-live="guard-all-btn" ${!boss || b.result ? 'disabled' : ''}>${t('全队防御', 'Guard All')}</button>
       </div>
@@ -654,6 +737,36 @@ function renderBattleTab() {
     ? logs.map((entry) => `<div class="log-item log-${entry.tone || 'info'}">${esc(ops ? entry.ops : entry.zh)}</div>`).join('')
     : `<div class="muted">${t('暂无战斗记录。', 'No battle logs yet.')}</div>`
 
+  const loot = b.lastVictoryLoot
+  const lootCardHtml = loot
+    ? (() => {
+        const isFresh = b.result === 'won'
+        const wDef = loot.weaponId ? byId(catalog?.weapons, loot.weaponId) : null
+        const wRar = (wDef?.rarity || 'r').toLowerCase()
+        const chips = [
+          `<span class="loot-chip mono">${t('金币', 'Gold')} +${loot.gold}</span>`,
+          `<span class="loot-chip mono">${t('经验', 'XP')} +${loot.xp}</span>`,
+          `<span class="loot-chip">${esc(matLabel(loot.materialId, ops))} <strong class="mono">×${loot.materialAmount}</strong></span>`,
+          ...(wDef
+            ? [`<span class="loot-chip ${wRar === 'ssr' && !loot.weaponSalvaged ? 'loot-hi' : ''}"><span class="rar-tag rar-${esc(wRar)} mono">${esc(wRar.toUpperCase())}</span>${esc(labelOf(wDef, ops, wDef.id))}${loot.weaponSalvaged ? ` (${t('已分解', 'Scrap')})` : ''}</span>`]
+            : []),
+          ...(loot.summonId
+            ? [`<span class="loot-chip loot-hi">${t('召唤', 'Smn')}: ${esc(summonLabel(loot.summonId))}${loot.summonConverted ? ` → ${t('突破石+1', 'Tok+1')}` : '!'}</span>`]
+            : []),
+          ...(loot.firstClearChest ? [`<span class="loot-chip loot-hi">${t('首通宝箱 +1', 'First Clear Crate +1')}</span>`] : []),
+          ...(loot.stardust ? [`<span class="loot-chip mono">${t('星尘', 'Dust')} +${loot.stardust}</span>`] : []),
+          ...(loot.endlessChest ? [`<span class="loot-chip loot-hi">${t('5层宝箱 +1', '5F Crate +1')}</span>`] : [])
+        ]
+        return `<div class="card loot-card ${isFresh ? 'loot-fresh' : ''}" data-live="loot-card">
+          <div class="row-between">
+            <strong>${isFresh ? t('讨伐成功 · 战利品结算', 'Victory · Loot Summary') : t('上次战利品结算', 'Last Loot')} · ${esc(raidLabel(loot.raidId))}</strong>
+            <button class="btn btn-xs" data-act="toggle-loot">${lootExpanded ? t('收起', 'Hide') : t('展开', 'Show')}</button>
+          </div>
+          ${lootExpanded || isFresh ? `<div class="loot-grid">${chips.join('')}</div>` : ''}
+        </div>`
+      })()
+    : ''
+
   return `
     <div class="card">
       <div class="row">
@@ -667,6 +780,7 @@ function renderBattleTab() {
     ${bossCard}
     ${controlBar}
     ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}${b.guardAllQueued ? ` <span class="guard-pill">${t('全队防御 -70%', 'Guard All -70%')}</span>` : ''}</span><span class="muted">${b.faEnabled ? t('点角色/技能查看或施放', 'Click unit/skill') : t('点就绪技能直放', 'Click ready skill')}</span></div><div class="squad-grid-2x2">${unitCards}</div>${battleDrawerHtml}</div>` : ''}
+    ${lootCardHtml}
     ${manualSummonHtml}
     ${turnBtn}
     ${consumablesCard}
@@ -1591,6 +1705,12 @@ function battleStructKey() {
     selectedRaidId,
     battleInspectUnit === null ? -1 : battleInspectUnit,
     battleInspectSkill,
+    lootExpanded ? 1 : 0,
+    b.result || '',
+    b.lastVictoryLoot?.at || 0,
+    b.targetIndex || 0,
+    (b.subParts || []).map((sp) => (sp.hp > 0 ? 1 : 0)).join(','),
+    (b.triggeredHpMarks || []).length,
     b.tribulationLayer || 0,
     b.tribulationBestLayer || 0,
     (b.units || []).map((u) => `${u.id}:${u.guard ? 1 : 0}`).join(','),
@@ -1621,7 +1741,9 @@ function patchBattleLive() {
   setText(pipsEl, `${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}`)
   const buffsEl = slotBody.querySelector('[data-live="boss-buffs"]')
   if (buffsEl) {
+    const hasShieldSub = (b.subParts || []).some((sp) => sp.hp > 0 && sp.role === 'shield')
     const bossBuffs = [
+      hasShieldSub ? t('护盾翼减伤-35%', 'Ward -35%') : '',
       boss.hitShield > 0 ? `${t('计数盾', 'HitShd')} ${boss.hitShield}${t('层', '')}` : '',
       boss.defenseDown > 0 ? `${t('破甲', 'DEF-')} ${pct(boss.defenseDown)}` : '',
       boss.attackDown > 0 ? `${t('降攻', 'ATK-')} ${pct(boss.attackDown)}` : '',
@@ -1630,6 +1752,17 @@ function patchBattleLive() {
       ...(boss.buffs || []).map((bf) => buffLabel(bf, ops))
     ].filter(Boolean)
     setText(buffsEl, bossBuffs.length ? bossBuffs.join(' · ') : t('无状态', 'No effects'))
+  }
+  const subParts = b.subParts || []
+  for (let i = 0; i < subParts.length; i++) {
+    const sp = subParts[i]
+    const spPct = Math.max(0, Math.min(100, Math.round((sp.hp / Math.max(1, sp.maxHp)) * 100)))
+    const spBar = slotBody.querySelector(`[data-live="sub-bar-${i}"]`)
+    if (spBar && spBar.style.width !== `${spPct}%`) spBar.style.width = `${spPct}%`
+    const spHp = slotBody.querySelector(`[data-live="sub-hp-${i}"]`)
+    setText(spHp, `${fmtNum(sp.hp)}/${fmtNum(sp.maxHp)}`)
+    const spChg = slotBody.querySelector(`[data-live="sub-chg-${i}"]`)
+    if (spChg && sp.role === 'atk') setText(spChg, renderPips(sp.charge, sp.chargeMax))
   }
   const statusEl = slotBody.querySelector('[data-live="boss-status"]')
   if (statusEl) {
@@ -1800,12 +1933,17 @@ function patchBattleLive() {
       }
 
       // Beat 1: player skill / burst / attack / heal / gauge buildup
+      const activeEnemyEl = (b.targetIndex || 0) >= 1
+        ? slotBody.querySelector(`[data-live="sub-card-${(b.targetIndex || 1) - 1}"]`) || bossCardEl
+        : bossCardEl
       if (isNewAction && isBurstUnit) {
         triggerAnim(cardEl, 'fx-unit-burst')
+        fireDirectionalBeam(cardEl, activeEnemyEl, 'fx-beam-burst')
         const bLbl = chargeDrop >= 200 ? t('★★双发必杀!', '2x BURST!') : t('★必杀!', 'BURST!')
         showFloatTag(uFloatEl, bLbl, 'tag-burst')
       } else if (!hasBossBeat && (hpDrop > 0 || shieldDrop > 0 || endured || wasTargetedByBoss)) {
         triggerAnim(cardEl, bossHitAoe ? 'fx-unit-aoe' : 'fx-unit-hit')
+        fireDirectionalBeam(bossCardEl, cardEl, 'fx-beam-boss')
         const scopePre = bossHitAoe ? t('全体 ', 'AOE ') : u.taunt > 0 ? t('嘲讽 ', 'TNT ') : t('单体 ', '1T ')
         const hitTxt = endured
           ? `${scopePre}${t('免死!', 'ENDURE!')} -${fmtNum(hpDrop)}`
@@ -1821,6 +1959,9 @@ function patchBattleLive() {
         const castSk = skills[la.skillIndex]
         const colorCls = castSk ? `fx-cast-${castSk.color}` : 'fx-cast-yellow'
         triggerAnim(cardEl, colorCls)
+        if (castSk?.color === 'red' || castSk?.color === 'blue') {
+          fireDirectionalBeam(cardEl, activeEnemyEl, castSk.color === 'red' ? 'fx-beam-dmg' : 'fx-beam-debuff')
+        }
         const skName = castSk ? labelOf(castSk, ops, castSk.id) : ''
         const tagTone = castSk?.color === 'red' ? 'tag-dmg' : castSk?.color === 'blue' ? 'tag-debuff' : castSk?.color === 'green' ? 'tag-heal' : 'tag-buff'
         const afTxt = af ? ` ${ops ? af.tagOps : af.tagZh}` : ''
@@ -1834,6 +1975,7 @@ function patchBattleLive() {
         showFloatTag(uFloatEl, `+${fmtNum(hpGain)}`, 'tag-heal')
       } else if (isNewAction && la?.kind === 'attack' && u.hp > 0 && !u.guard) {
         triggerAnim(cardEl, 'fx-lunge')
+        fireDirectionalBeam(cardEl, activeEnemyEl, 'fx-beam-dmg')
         if (chargeGain > 0) {
           const hitLbl = chargeGain >= 37 ? t('三连', '3H') : chargeGain >= 22 ? t('二连', '2H') : ''
           showFloatTag(uFloatEl, `${hitLbl ? `${hitLbl} ` : ''}${t('必杀', 'Bst')}+${chargeGain}%`, 'tag-buff')
@@ -1920,6 +2062,7 @@ function patchBattleLive() {
         const uCard = slotBody.querySelector(`[data-live="u-card-${item.idx}"]`)
         const uFloat = slotBody.querySelector(`[data-live="u-float-${item.idx}"]`)
         const uSt = slotBody.querySelector(`[data-live="u-status-${item.idx}"]`)
+        fireDirectionalBeam(bCard, uCard, 'fx-beam-boss')
         triggerAnim(uCard, bh.aoe ? 'fx-unit-aoe' : 'fx-unit-hit')
         showFloatTag(uFloat, item.hitTxt, item.evaded ? 'tag-buff' : 'tag-hit')
         if (uSt) {
@@ -2195,11 +2338,18 @@ document.addEventListener('click', async (ev) => {
       break
     case 'cycle-speed': {
       const raw = state.player.settings?.battleSpeed
-      const cur = raw === 0.5 || raw === 2 || raw === 3 ? raw : 1
-      const next = cur === 0.5 ? 1 : cur === 1 ? 2 : cur === 2 ? 3 : 0.5
+      const cur = raw === 0.25 || raw === 0.5 || raw === 2 || raw === 3 ? raw : 1
+      const next = cur === 0.25 ? 0.5 : cur === 0.5 ? 1 : cur === 1 ? 2 : cur === 2 ? 3 : 0.25
       await dispatch({ type: 'settings.set', settings: { battleSpeed: next } })
       break
     }
+    case 'battle-target':
+      await dispatch({ type: 'battle.target', targetIndex: Number(btn.dataset.target) })
+      break
+    case 'toggle-loot':
+      lootExpanded = !lootExpanded
+      render(true)
+      break
     case 'toggle-hold':
       await dispatch({ type: 'battle.hold', enabled: !state.battle.holdOugi })
       break

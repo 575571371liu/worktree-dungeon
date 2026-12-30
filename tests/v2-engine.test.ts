@@ -368,9 +368,8 @@ describe('hardcore balance',()=>{
   const guarded=JSON.parse(JSON.stringify(s.battle));guarded.guardAllQueued=true
   const defended=executeBattleTurn(s.player,s.roster,guarded,random,0)
   for(let i=0;i<4;i++){
-   const waterRegen=i===3?Math.max(1,Math.round(s.battle.units[i].maxHp*0.03)):0
-   assert.equal(s.battle.units[i].hp-open.battle.units[i].hp,600-waterRegen)
-   assert.equal(s.battle.units[i].hp-defended.battle.units[i].hp,180-waterRegen)
+   assert.equal(s.battle.units[i].hp-open.battle.units[i].hp,600)
+   assert.equal(s.battle.units[i].hp-defended.battle.units[i].hp,180)
   }
  })
  test('AOE respects shield, evade, endure and potion lock duration',()=>{
@@ -443,8 +442,8 @@ describe('hardcore balance',()=>{
  test('full auto steps skills sequentially one by one along action timeline before attack',()=>{
   let s=started('lord')
   s.battle.faEnabled=true
-  // Step 1 (1200ms at 1x): only unit #1 skill #1 (novice 重击) fires
-  let out=stepBattleTick(s.player,s.roster,s.battle,1200,0,random,1)
+  // Step 1 (1500ms at 1x): only unit #1 skill #1 (novice 重击) fires
+  let out=stepBattleTick(s.player,s.roster,s.battle,1500,0,random,1)
   assert.equal(out.battle.turn,1)
   assert.equal(out.battle.lastAction?.kind,'skill')
   assert.equal(out.battle.lastAction?.unitIndex,0)
@@ -454,21 +453,22 @@ describe('hardcore balance',()=>{
   assert.ok(out.battle.units[0].skillCds[0]>0)
   assert.equal(out.battle.units[0].skillCds[1],0)
   assert.equal(out.battle.units[1].skillCds[0],0)
-  // Step 2 (0.5x slow speed requires 2400ms: 1200ms alone does not fire yet, +1200ms fires skill #2)
-  out.player.settings.battleSpeed=0.5
-  out=stepBattleTick(out.player,out.roster,out.battle,1200,0,random,2)
+  // Step 2 (0.25x ultra-slow speed requires 6000ms: 3000ms does not fire yet, +3000ms fires skill #2)
+  out.player.settings.battleSpeed=0.25
+  out=stepBattleTick(out.player,out.roster,out.battle,3000,0,random,2)
   assert.equal(out.battle.units[0].skillCds[1],0)
-  out=stepBattleTick(out.player,out.roster,out.battle,1200,0,random,3)
+  out=stepBattleTick(out.player,out.roster,out.battle,3000,0,random,3)
   assert.equal(out.battle.lastAction?.unitIndex,0)
   assert.equal(out.battle.lastAction?.skillIndex,1)
   assert.ok(out.battle.units[0].skillCds[1]>0)
   assert.equal(out.battle.units[1].skillCds[0],0)
-  // 2x speed cuts step interval in half (600ms fires skill #3 cleanly)
+  // 2x speed cuts step interval in half (750ms fires skill #3 cleanly, applying white + elemShield)
   out.player.settings.battleSpeed=2
-  out=stepBattleTick(out.player,out.roster,out.battle,600,0,random,4)
+  out=stepBattleTick(out.player,out.roster,out.battle,750,0,random,4)
   assert.equal(out.battle.lastAction?.unitIndex,0)
   assert.equal(out.battle.lastAction?.skillIndex,2)
-  assert.ok((out.battle.lastAction?.affectedUnits?.length||0)===4)
+  assert.ok(out.battle.units[0].shield>=300)
+  assert.ok(out.battle.units[0].elemShield && out.battle.units[0].elemShield.turns===2)
   // Chain burst records burstUnits, chainDamage, and bossHit target scope
   out.battle.units[0].charge=100
   out.battle.units[1].charge=100
@@ -555,7 +555,8 @@ describe('hardcore balance',()=>{
   s.player.unlockedStage=6
   const start=startRaidBattle(s.player,s.roster,s.battle,'ultimate',random,1)
   assert.equal(start.battle.boss!.hitShield,10)
-  // Peel shield down to 1, then one skill hit breaks it and applies vulnerable
+  // Peel shield down to 1 on Main Boss, then one skill hit breaks it and applies vulnerable
+  start.battle.targetIndex=0
   start.battle.boss!.hitShield=1
   const after=castUnitSkill(start.battle,s.roster,0,0,random,2)
   assert.equal(after.boss!.hitShield,0)
@@ -609,6 +610,7 @@ describe('hardcore balance',()=>{
   run({type:'battle.potion',kind:'green',targetIndex:0},6)
   run({type:'battle.guard',unitIndex:1},7)
   run({type:'battle.guardAll'},8)
+  run({type:'battle.target',targetIndex:0},8.5)
   run({type:'battle.turn'},9)
   run({type:'raid.stop'},10)
   run({type:'tribulation.setLayer',layer:1},11)
@@ -642,5 +644,42 @@ describe('hardcore balance',()=>{
   assert.equal(s.roster.allies.find(a=>a[0]==='aria')![3],1)
   assert.equal(s.roster.summons.find(x=>x[0]==='lord_fire')![1],1)
   assert.ok(s.history.records.some(r=>r.worktree==='feat/test'))
+ })
+ test('multi-part boss targeting, 3 shield types, debuffs and loot settlement work accurately',()=>{
+  let s=initial()
+  s.player.unlockedStage=6
+  // Dragon has 1 shield sub-part: auto-targets sub-part #1 first
+  const dStart=startRaidBattle(s.player,s.roster,s.battle,'dragon',random,1)
+  assert.equal(dStart.battle.subParts?.length,1)
+  assert.equal(dStart.battle.targetIndex,1)
+  // Switch target to main boss (0) and back to sub-part (1)
+  const toMain=dispatchV2Action({...s,player:dStart.player,battle:dStart.battle},{type:'battle.target',targetIndex:0},2).state
+  assert.equal(toMain.battle.targetIndex,0)
+  const toSub=dispatchV2Action(toMain,{type:'battle.target',targetIndex:1},3).state
+  assert.equal(toSub.battle.targetIndex,1)
+  // Kill sub-part -> auto-returns targetIndex to 0
+  toSub.battle.subParts![0].hp=1
+  const afterKillSub=castUnitSkill(toSub.battle,toSub.roster,0,0,random,4)
+  assert.equal(afterKillSub.subParts![0].hp,0)
+  assert.equal(afterKillSub.targetIndex,0)
+  // Invincible shield blocks all damage; elemShield reduces matching-element damage
+  const shdBattle=startRaidBattle(s.player,s.roster,s.battle,'lord',random,5)
+  shdBattle.battle.pendingOmen={id:'t_omen',kind:'hp',cancelRule:{kind:'damage',target:999999},damage:1000,hits:1,aoe:true,progress:0}
+  shdBattle.battle.units[0].invincible=1
+  shdBattle.battle.units[1].elemShield={element:'fire',reduce:0.5,turns:2}
+  const hp0=shdBattle.battle.units[0].hp,hp1=shdBattle.battle.units[1].hp
+  const afterOmen=executeBattleTurn(shdBattle.player,s.roster,shdBattle.battle,random,6)
+  assert.equal(afterOmen.battle.units[0].hp,hp0)
+  assert.equal(hp1-afterOmen.battle.units[1].hp,500)
+  // Boss omen inflicts thematic debuff (fire -> burn) on hit non-invincible unit
+  assert.ok(afterOmen.battle.units[1].debuffs.includes('burn'))
+  // Victory populates lastVictoryLoot summary
+  afterOmen.battle.boss!.hp=1
+  const won=executeBattleTurn(afterOmen.player,afterOmen.roster,afterOmen.battle,random,7)
+  assert.equal(won.battle.result,'won')
+  assert.ok(won.battle.lastVictoryLoot)
+  assert.equal(won.battle.lastVictoryLoot?.raidId,'lord')
+  assert.ok(won.battle.lastVictoryLoot!.gold>0)
+  assert.ok(won.battle.lastVictoryLoot!.materialAmount>0)
  })
 })

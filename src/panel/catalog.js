@@ -27,6 +27,11 @@ export const BUFF_LABELS = {
   shield_buff: { zh: '护甲增益', ops: 'arm_up' },
   boost: { zh: '强化', ops: 'boost' },
   burn: { zh: '灼烧', ops: 'burn' },
+  poison: { zh: '中毒', ops: 'poison' },
+  slow: { zh: '减速', ops: 'slow' },
+  blind: { zh: '致盲', ops: 'blind' },
+  curse: { zh: '诅咒', ops: 'curse' },
+  no_heal: { zh: '禁疗', ops: 'no_heal' },
   regen: { zh: '再生', ops: 'regen' }
 }
 
@@ -245,7 +250,9 @@ export function formatSkillEffects(effects, opsMode) {
       case 'taunt': parts.push(opsMode ? `Taunt ${e.amount}T` : `嘲讽护卫${e.amount}回合`); break
       case 'endure': parts.push(opsMode ? `Endure x${e.amount}` : `免死×${e.amount}`); break
       case 'evade': parts.push(opsMode ? `Evade x${e.amount}` : `闪避护罩×${e.amount}`); break
-      case 'shield': parts.push(opsMode ? `${all ? 'All ' : ''}Shield ${e.amount}` : `${all ? '全队' : '自身'}护盾${e.amount}`); break
+      case 'shield': parts.push(opsMode ? `${all ? 'All ' : ''}Shield ${e.amount}` : `${all ? '全队' : '自身'}白盾${e.amount}`); break
+      case 'elemShield': parts.push(opsMode ? `${all ? 'All ' : ''}ElemShd -${Math.round(e.amount * 100)}% 2T` : `${all ? '全队' : '自身'}属性盾-${Math.round(e.amount * 100)}%(2回)`); break
+      case 'invincible': parts.push(opsMode ? `${all ? 'All ' : ''}Invuln ${e.amount}T` : `${all ? '全队' : '自身'}无敌盾${e.amount}回合`); break
       case 'heal': parts.push(opsMode ? `${all ? 'All ' : ''}Heal ${Math.round(e.amount * 100)}%` : `${all ? '全队' : '自身'}回血${Math.round(e.amount * 100)}%`); break
       case 'revive': parts.push(opsMode ? `Revive ${Math.round(e.amount * 100)}%` : `复活队友${Math.round(e.amount * 100)}%血`); break
       case 'charge': parts.push(opsMode ? `${all ? 'All ' : ''}Burst +${e.amount}%` : `${all ? '全队' : '自身'}必杀+${e.amount}%`); break

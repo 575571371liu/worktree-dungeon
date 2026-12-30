@@ -630,14 +630,132 @@ html.dark .shield-num {
 
 .buff-pill.bp-guard { color: var(--skill-blue); border-color: var(--skill-blue); background: var(--info-bg); }
 .buff-pill.bp-shield { color: #0284c7; border-color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
+.buff-pill.bp-elemshd { color: #6d28d9; border-color: #a78bfa; background: rgba(139, 92, 246, 0.12); }
+.buff-pill.bp-invuln { color: #9a6b16; border-color: #eab308; background: rgba(234, 179, 8, 0.18); font-weight: 700; }
 .buff-pill.bp-taunt { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
 .buff-pill.bp-endure { color: var(--skill-yellow); border-color: var(--skill-yellow); background: var(--warn-bg); }
 .buff-pill.bp-evade { color: var(--good); border-color: var(--good); background: var(--good-bg); }
 .buff-pill.bp-regen { color: var(--good); border-color: var(--good); background: var(--good-bg); }
 .buff-pill.bp-debuff { color: var(--danger); border-color: var(--danger); background: var(--bad-bg); }
 
-html.dark .buff-pill.bp-shield {
-  color: #7dd3fc;
+html.dark .buff-pill.bp-shield { color: #7dd3fc; }
+html.dark .buff-pill.bp-elemshd { color: #c4b5fd; }
+html.dark .buff-pill.bp-invuln { color: #fde047; }
+
+.boss-hp-wrap {
+  position: relative;
+  margin: 5px 0;
+}
+
+.boss-hp-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: var(--warn);
+  pointer-events: none;
+  opacity: 0.9;
+}
+
+.boss-hp-tick.done {
+  background: var(--border);
+  opacity: 0.55;
+}
+
+.phase-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--warn);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn);
+}
+
+.subpart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.subpart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  font-size: 11px;
+  min-width: 0;
+}
+
+.subpart-card:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.subpart-card.targeted {
+  border-color: var(--primary);
+  box-shadow: inset 0 0 0 1px var(--primary);
+  background: var(--info-bg);
+}
+
+.subpart-card.dead {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.loot-card {
+  border-color: var(--border);
+}
+
+.loot-card.loot-fresh {
+  border-color: var(--good);
+  background: linear-gradient(180deg, var(--good-bg) 0%, var(--surface) 44%);
+}
+
+.loot-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.loot-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.loot-chip.loot-hi {
+  border-color: var(--warn);
+  background: var(--warn-bg);
+  color: var(--warn);
+  font-weight: 700;
+}
+
+body.ops-mode .loot-card.loot-fresh {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+body.ops-mode .phase-pill,
+body.ops-mode .loot-chip.loot-hi {
+  color: var(--muted) !important;
+  border-color: var(--border) !important;
+  background: var(--surface-2) !important;
 }
 
 .fx-float-tag.show {
@@ -881,8 +999,50 @@ body.ops-mode .buff-pill {
   background: var(--surface) !important;
 }
 
-body.ops-mode .fx-float-tag {
+body.ops-mode .fx-float-tag,
+body.ops-mode .battle-fx-svg {
   display: none !important;
+}
+
+.battle-fx-svg {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 15;
+  overflow: visible;
+}
+
+.fx-beam-path {
+  fill: none;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  opacity: 0;
+  animation: beamSweep 380ms ease-out forwards;
+}
+
+.fx-beam-head {
+  opacity: 0;
+  animation: beamDot 380ms ease-out forwards;
+}
+
+.fx-beam-dmg { stroke: var(--skill-red); fill: var(--skill-red); }
+.fx-beam-burst { stroke: var(--warn); fill: var(--warn); stroke-width: 3.5; }
+.fx-beam-debuff { stroke: var(--skill-blue); fill: var(--skill-blue); }
+.fx-beam-heal { stroke: var(--good); fill: var(--good); }
+.fx-beam-boss { stroke: var(--danger); fill: var(--danger); stroke-width: 3; }
+
+@keyframes beamSweep {
+  0% { stroke-dashoffset: var(--beam-len, 160); opacity: 0.95; }
+  65% { stroke-dashoffset: 0; opacity: 0.9; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+
+@keyframes beamDot {
+  0% { opacity: 0; transform: scale(0.5); }
+  55% { opacity: 1; transform: scale(1.2); }
+  100% { opacity: 0; transform: scale(0.6); }
 }
 
 body.ops-mode .bar-shield {
