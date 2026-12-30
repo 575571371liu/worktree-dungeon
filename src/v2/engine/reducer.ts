@@ -6,6 +6,7 @@ import { ALLY_BY_ID } from '../content/allies'
 import { SUMMON_BY_ID } from '../content/summons'
 import { RAID_BY_ID } from '../content/raids'
 import { CROP_BY_ID } from '../content/farm'
+import { MEDAL_SHOP } from '../content/gacha'
 import type { V2Action, V2Message, V2Preset, V2State } from '../protocol'
 import {
   startRaidBattle,
@@ -17,7 +18,10 @@ import {
   queueGuardAll,
   setBattleTarget,
   executeBattleTurn,
-  stepBattleTick
+  stepBattleTick,
+  ensureStamina,
+  restoreStamina,
+  drinkStaminaTonic
 } from './battle'
 import { advanceLegendary, awakeAlly, craftWeapon, forgeWeapon, autoGrid, salvageAllWeapons, salvageWeapon, starSummon, uncapAlly } from './forge'
 import { pullGacha, pickGacha, buyMedalItem } from './gacha'
@@ -25,6 +29,9 @@ import { advanceFarm } from './farm'
 import { addFocusMinutes, awardAgentChest, archiveFocus } from './work-aura'
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
+
+const FOCUS_STAMINA_PER_MIN = 2
+const COMPLETE_STAMINA_RESTORE = 10
 
 export function syncCodex(state: V2State): void {
   const c = state.history.codex
@@ -279,7 +286,12 @@ export function dispatchV2Action(
     }
     case 'forge.auto': {
       s.roster = autoGrid(s.roster, action.mode)
-      message = { zh: `已按 ${action.mode} 自动配盘。`, ops: `Auto-grid set (${action.mode}).` }
+      const modeZh: Record<string, string> = { dps: '输出', crit: '暴击', tank: '生存', ougi: '必杀' }
+      const modeOps: Record<string, string> = { dps: 'DPS', crit: 'Crit', tank: 'Tank', ougi: 'Burst' }
+      message = {
+        zh: `已按「${modeZh[action.mode] ?? action.mode}」自动配盘。`,
+        ops: `Auto-grid set (${modeOps[action.mode] ?? action.mode}).`
+      }
       break
     }
     case 'legendary.advance': {
@@ -329,21 +341,36 @@ export function dispatchV2Action(
       const pulled = pullGacha(s.player, s.roster, action.count, rng)
       s.player = pulled.player
       s.roster = pulled.roster
-      const summary = pulled.results.map((r) => `${r.id}(${r.rarity.toUpperCase()}${r.duplicate ? '*' : ''})`).join(', ')
+      const labelEntry = (r: (typeof pulled.results)[number], ops: boolean) => {
+        const def = ALLY_BY_ID[r.id] ?? SUMMON_BY_ID[r.id]
+        const nm = def ? (ops ? def.opsName : def.name) : r.id
+        const dup = r.duplicate ? (ops ? ' dup' : '·重复') : ''
+        return `${nm}[${r.rarity.toUpperCase()}${dup}]`
+      }
+      const summaryZh = pulled.results.map((r) => labelEntry(r, false)).join('、')
+      const summaryOps = pulled.results.map((r) => labelEntry(r, true)).join(', ')
       message = {
-        zh: `祈愿完成：${summary}`,
-        ops: `Queue drained: ${summary}`
+        zh: `祈愿完成：${summaryZh}`,
+        ops: `Queue drained: ${summaryOps}`
       }
       break
     }
     case 'gacha.pick': {
       ;({ player: s.player, roster: s.roster } = pickGacha(s.player, s.roster, action.id))
-      message = { zh: `已兑换自选目标：${action.id}`, ops: `Claimed pick: ${action.id}` }
+      const def = ALLY_BY_ID[action.id] ?? SUMMON_BY_ID[action.id]
+      message = {
+        zh: `已兑换自选目标：${def?.name ?? action.id}`,
+        ops: `Claimed pick: ${def?.opsName ?? action.id}`
+      }
       break
     }
     case 'shop.buy': {
       ;({ player: s.player, roster: s.roster } = buyMedalItem(s.player, s.roster, action.id))
-      message = { zh: `已兑换商店物品：${action.id}`, ops: `Purchased item: ${action.id}` }
+      const item = MEDAL_SHOP.find((x) => x.id === action.id)
+      message = {
+        zh: `已兑换：${item?.name ?? action.id}`,
+        ops: `Purchased: ${item?.opsName ?? action.id}`
+      }
       break
     }
     case 'farm.plant': {
@@ -368,14 +395,25 @@ export function dispatchV2Action(
       }
       break
     }
+    case 'stamina.drink': {
+      const res = drinkStaminaTonic(s.player, action.count)
+      s.player = res.player
+      message = {
+        zh: `已饮用体力药剂 ×${res.used}，体力 +${res.gained}。`,
+        ops: `Energy pack x${res.used} used, stamina +${res.gained}.`
+      }
+      break
+    }
     case 'work.focus': {
       s.player = addFocusMinutes(s.player, action.minutes)
+      if (!s.player.sleeping && action.minutes > 0) s.player = restoreStamina(s.player, Math.floor(action.minutes) * FOCUS_STAMINA_PER_MIN)
       message = { zh: `已累计专注 ${action.minutes} 分钟。`, ops: `Added ${action.minutes} focus min.` }
       break
     }
     case 'work.complete': {
       const before = s.player.focusChests
       s.player = awardAgentChest(s.player, action.outcome, action.durationMs)
+      if (action.outcome === 'success') s.player = restoreStamina(s.player, COMPLETE_STAMINA_RESTORE)
       message =
         s.player.focusChests > before
           ? { zh: '获得专注宝箱 +1。', ops: 'Earned +1 focus crate.' }
@@ -390,6 +428,7 @@ export function dispatchV2Action(
   }
 
   s.battle.rngSeed = seed.rngSeed
+  ensureStamina(s.player)
   syncCodex(s)
   return { state: s, message }
 }
@@ -402,6 +441,7 @@ export function stepV2Tick(state: V2State, dtMs: number, auraSpeedBonus: number,
   const rng = createSeededRng(seed)
   ;({ player: s.player, roster: s.roster, battle: s.battle } = stepBattleTick(s.player, s.roster, s.battle, dtMs, auraSpeedBonus, rng, now))
   s.battle.rngSeed = seed.rngSeed
+  ensureStamina(s.player)
   syncCodex(s)
   return s
 }

@@ -2,7 +2,7 @@ import { assert,describe,test } from 'orca/testing'
 import { readdirSync,readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { V2State } from '../src/v2/protocol'
-import { startRaidBattle,castUnitSkill,executeBattleTurn,getDropRateMultiplier,stepBattleTick,toggleGuardUnit,useBattlePotion } from '../src/v2/engine/battle'
+import { startRaidBattle,castUnitSkill,executeBattleTurn,getDropRateMultiplier,stepBattleTick,toggleGuardUnit,useBattlePotion,regenStamina,computeEffectiveMaterialChance } from '../src/v2/engine/battle'
 import { buildGridV2 } from '../src/engine/grid-v2'
 import { addWeapon,advanceLegendary,craftWeapon,forgeWeapon,autoGrid,salvageAllWeapons,starSummon } from '../src/v2/engine/forge'
 import { buildParty } from '../src/v2/engine/party'
@@ -17,7 +17,10 @@ import { CLASSES } from '../src/v2/content/classes'
 import { ALLIES, LEGENDARY_ALLIES, POOL_ALLIES } from '../src/v2/content/allies'
 import { PICK_IDS } from '../src/v2/content/gacha'
 import { SUMMONS } from '../src/v2/content/summons'
-import { getEndlessScaling, RAIDS } from '../src/v2/content/raids'
+import { getEndlessScaling, getRaidMaterialChance, getRaidStaminaCost, RAID_BY_ID, RAIDS } from '../src/v2/content/raids'
+import { MEDAL_SHOP } from '../src/v2/content/gacha'
+import { createV2State } from '../src/v2/engine/initial'
+import { getMaxStamina } from '../src/v2/protocol'
 import { WEAPON_BY_ID } from '../src/content/weapons'
 import { classXpNeededForLevel, grantPlayerAndClassXp, updateRaidProgress, xpNeededForRank } from '../src/v2/engine/progression'
 const random=()=>.99
@@ -215,7 +218,7 @@ describe('v2 engine',()=>{
   const won=executeBattleTurn(bState.player,bState.roster,bState.battle,random,10)
   assert.equal(won.battle.result,'won')
   assert.equal(won.player.classLevels.novice,1)
-  assert.equal(won.player.classXp.novice,15)
+  assert.equal(won.player.classXp.novice,18) // tutorial xp 15 x1.2 boosted (T0 costs 0 stamina)
  })
 
  test('V2-P4 32 raids strictly align with ART_BRIEF.md section 8 and tier distribution',()=>{
@@ -573,13 +576,13 @@ describe('hardcore balance',()=>{
   // Deterministically confirm drop succeeds when roll sits between base chance and boosted chance
   const bState=startRaidBattle(s.player,s.roster,s.battle,'lord',random,1)
   bState.battle.boss!.hp=1
-  const fixedRng=()=>0.54 // base lord chance is 0.50, boosted is 0.50 * 1.15 = 0.575
+  const fixedRng=()=>0.64 // fresh stamina => boosted x1.2: base lord chance 0.50*1.2=0.60, with aura 0.50*1.15*1.2=0.69
   const baseOut=executeBattleTurn({...bState.player,classLevels:{novice:1}},s.roster,bState.battle,fixedRng,2,0)
   const boostedOut=executeBattleTurn(bState.player,s.roster,bState.battle,fixedRng,2,0.4)
   assert.equal(baseOut.roster.weapons.length,s.roster.weapons.length)
   assert.equal(boostedOut.roster.weapons.length,s.roster.weapons.length+1)
  })
- test('all 34 V2Action types route through dispatchV2Action cleanly with ASCII ops messages',()=>{
+ test('all 35 V2Action types route through dispatchV2Action cleanly with ASCII ops messages',()=>{
   let s=initial()
   s.player.unlockedStage=6
   s.player.gold=20000
@@ -589,7 +592,7 @@ describe('hardcore balance',()=>{
   s.player.pityPickCount=200
   s.player.materials={
    basic:50,lord_core:50,dragon_core:50,soul:50,ancient_core:50,
-   awakening_stone:50,awakening_fragment:50,weapon_scrap:200,weapon_stone:10,summon_stone:10,gem_core:10
+   awakening_stone:50,awakening_fragment:50,weapon_scrap:200,weapon_stone:10,summon_stone:10,gem_core:10,stamina_tonic:3
   }
   s.roster.weapons.push(['ult_1','ultimate_sword',0,1,null,0,null,null],['extra_1','starter_sword',0,1,null,0,null,null])
   s.roster.summons.push(['lord_fire',0])
@@ -638,6 +641,8 @@ describe('hardcore balance',()=>{
   run({type:'sleep.set',sleeping:false},33)
   run({type:'work.focus',minutes:10},34)
   run({type:'work.complete',outcome:'success',durationMs:40000},35)
+  run({type:'stamina.drink',count:1},35.5)
+  run({type:'shop.buy',id:'bronze_tonic'},35.6)
   run({type:'work.archive',worktree:'feat/test',minutes:15,at:36},36)
   assert.equal(s.player.settings.battleSpeed,0.5)
   assert.equal(s.roster.allies.find(a=>a[0]==='aria')![2],1)
@@ -682,7 +687,8 @@ describe('hardcore balance',()=>{
   assert.ok(won.battle.lastVictoryLoot)
   assert.equal(won.battle.lastVictoryLoot?.raidId,'lord')
   assert.ok(won.battle.lastVictoryLoot!.gold>0)
-  assert.ok(won.battle.lastVictoryLoot!.materialAmount>0)
+  assert.equal(won.battle.lastVictoryLoot!.staminaMode,'boosted')
+  assert.ok(won.battle.lastVictoryLoot!.materialChance!>0.9)
   won.battle.faEnabled=true
   const wait3s=stepBattleTick(won.player,won.roster,won.battle,3000,0,random,8)
   assert.equal(wait3s.battle.result,'won')
@@ -690,5 +696,124 @@ describe('hardcore balance',()=>{
   const waitDone=stepBattleTick(wait3s.player,wait3s.roster,wait3s.battle,2000,0,random,9)
   assert.equal(waitDone.battle.result,null)
   assert.equal(waitDone.battle.turn,1)
+ })
+})
+
+describe('soft stamina and controlled material drops',()=>{
+ const win=(raidId:string,stamina:{current:number;max:number}|undefined,rng:()=>number,aura=0)=>{
+  const s=started(raidId)
+  if(stamina)s.player.stamina={...stamina,regenCarryMs:0}
+  else delete s.player.stamina
+  s.battle.boss!.hp=1
+  return executeBattleTurn(s.player,s.roster,s.battle,rng,10,aura)
+ }
+ test('tier tables for stamina cost and material chance honor per-raid overrides',()=>{
+  const byTier=(t:number)=>RAIDS.find(r=>r.tier===t)!
+  const cost=[0,4,6,8,10,12,15],chance=[0.85,0.75,0.68,0.6,0.52,0.45,0.4]
+  for(let t=0;t<=6;t++){assert.equal(getRaidStaminaCost(byTier(t)),cost[t]);assert.equal(getRaidMaterialChance(byTier(t)),chance[t])}
+  const base=byTier(1)
+  assert.equal(getRaidStaminaCost({...base,staminaCost:2}),2)
+  assert.equal(getRaidMaterialChance({...base,drops:{...base.drops,materialChance:0.33}}),0.33)
+  assert.equal(computeEffectiveMaterialChance(byTier(0),1,1.25),0.98) // upper clamp
+  assert.equal(computeEffectiveMaterialChance(byTier(6),1,0.5),0.2)
+  assert.equal(computeEffectiveMaterialChance({...base,drops:{...base.drops,materialChance:0.1}},1,0.5),0.15) // lower clamp
+  assert.equal(getMaxStamina(1),100);assert.equal(getMaxStamina(26),150);assert.equal(getMaxStamina(51),200);assert.equal(getMaxStamina(999),200)
+  assert.deepEqual(createV2State(0,1).player.stamina,{current:100,max:100,regenCarryMs:0})
+  assert.equal(createV2State(0,1).player.materials.stamina_tonic,2)
+ })
+ test('enough stamina => boosted win spends stamina; exhausted => low mode halves rewards and keeps farming',()=>{
+  const raid=RAID_BY_ID.lord,cost=getRaidStaminaCost(raid)
+  assert.ok(cost>0)
+  const boosted=win('lord',{current:cost,max:100},()=>0.01)
+  const loot=boosted.battle.lastVictoryLoot!
+  assert.equal(loot.staminaMode,'boosted');assert.equal(loot.staminaSpent,cost)
+  assert.equal(boosted.player.stamina!.current,0)
+  assert.equal(loot.gold,Math.round(raid.gold*1.2));assert.equal(loot.xp,Math.round(raid.xp*1.2))
+  assert.equal(boosted.player.gold,loot.gold)
+  assert.ok((boosted.battle.logs||[]).some(l=>/boosted/.test(l.ops)&&!/[\u4e00-\u9fff]/.test(l.ops)))
+  // exhausted: no spend, half rewards, run still resolves and respawns
+  const low=win('lord',{current:cost-1,max:100},()=>0.01)
+  const lowLoot=low.battle.lastVictoryLoot!
+  assert.equal(lowLoot.staminaMode,'low');assert.equal(lowLoot.staminaSpent,0)
+  assert.equal(low.player.stamina!.current,cost-1)
+  assert.equal(lowLoot.gold,Math.round(raid.gold*0.5));assert.equal(lowLoot.xp,Math.round(raid.xp*0.5))
+  assert.ok(lowLoot.gold<loot.gold)
+  assert.ok((low.battle.logs||[]).some(l=>/low-power/.test(l.ops)))
+  low.battle.faEnabled=true
+  const next=stepBattleTick(low.player,low.roster,low.battle,6000,0,()=>0.5,20)
+  assert.equal(next.battle.result,null,'low mode must keep auto-run going')
+  assert.ok(next.battle.turn>=0&&next.battle.activeRaidId==='lord')
+  // T0 never costs stamina yet counts as boosted
+  const t0=win('tutorial',{current:0,max:100},()=>0.01)
+  assert.equal(t0.battle.lastVictoryLoot!.staminaMode,'boosted');assert.equal(t0.battle.lastVictoryLoot!.staminaSpent,0)
+  // legacy state without stamina is treated as full
+  const legacy=win('lord',undefined,()=>0.01)
+  assert.equal(legacy.battle.lastVictoryLoot!.staminaMode,'boosted');assert.equal(legacy.player.stamina!.current,100-cost)
+ })
+ test('defeat never spends stamina; natural regen, focus, task completion and tonics restore it',()=>{
+  const s=started('lord');s.player.stamina={current:50,max:100,regenCarryMs:0}
+  s.battle.units.forEach(u=>{u.hp=0})
+  const lost=executeBattleTurn(s.player,s.roster,s.battle,random,5)
+  assert.equal(lost.battle.result,'lost');assert.equal(lost.player.stamina!.current,50)
+  // natural regen: 3 min => +1 with carry
+  let p=regenStamina(s.player,179999)
+  assert.equal(p.stamina!.current,50);assert.equal(p.stamina!.regenCarryMs,179999)
+  p=regenStamina(p,1)
+  assert.equal(p.stamina!.current,51);assert.equal(p.stamina!.regenCarryMs,0)
+  p=regenStamina(p,180000*10+5)
+  assert.equal(p.stamina!.current,61);assert.equal(p.stamina!.regenCarryMs,5)
+  p.stamina={current:130,max:100,regenCarryMs:0}
+  assert.equal(regenStamina(p,180000*5).stamina!.current,130,'overflow from tonics is kept but never grown by regen')
+  const full=regenStamina({...p,stamina:{current:99,max:100,regenCarryMs:0}},180000*5).stamina!
+  assert.equal(full.current,100);assert.equal(full.regenCarryMs,0)
+  // regen also runs through stepBattleTick and resolveOffline
+  const idle=initial();idle.player.stamina={current:10,max:100,regenCarryMs:0}
+  assert.equal(stepBattleTick(idle.player,idle.roster,idle.battle,180000,0,random,1).player.stamina!.current,11)
+  const off=resolveOffline(idle,180000*20,0,random,2)
+  assert.equal(off.player.stamina!.current,30)
+  // focus / completion / tonic via reducer
+  let st=initial();st.player.stamina={current:80,max:100,regenCarryMs:0};st.player.materials.stamina_tonic=2
+  st=dispatchV2Action(st,{type:'work.focus',minutes:3},1).state
+  assert.equal(st.player.stamina!.current,86)
+  st=dispatchV2Action(st,{type:'work.complete',outcome:'failed',durationMs:60000},2).state
+  assert.equal(st.player.stamina!.current,86)
+  st=dispatchV2Action(st,{type:'work.complete',outcome:'success',durationMs:60000},3).state
+  assert.equal(st.player.stamina!.current,96)
+  st=dispatchV2Action(st,{type:'work.focus',minutes:30},4).state
+  assert.equal(st.player.stamina!.current,100,'focus restores are capped at max')
+  let res=dispatchV2Action(st,{type:'stamina.drink'},5)
+  assert.equal(res.state.player.stamina!.current,150);assert.equal(res.state.player.materials.stamina_tonic,1)
+  assert.equal(/[\u4e00-\u9fff]/.test(res.message.ops),false)
+  assert.throws(()=>dispatchV2Action(res.state,{type:'stamina.drink'},6),'no tonic is wasted at the max+50 cap')
+  const topUp=initial();topUp.player.stamina={current:120,max:100,regenCarryMs:0};topUp.player.materials.stamina_tonic=1
+  res=dispatchV2Action(topUp,{type:'stamina.drink'},6)
+  assert.equal(res.state.player.stamina!.current,150,'tonic overflow is capped at max+50');assert.equal(res.state.player.materials.stamina_tonic,0)
+  assert.throws(()=>dispatchV2Action(res.state,{type:'stamina.drink'},7))
+  // rank change keeps max in sync
+  const ranked=initial();ranked.player.rank=26
+  assert.equal(dispatchV2Action(ranked,{type:'raid.stop'},1).state.player.stamina!.max,150)
+  // tonic shop entries exist
+  for(const id of ['bronze_tonic','dust_tonic'])assert.equal(MEDAL_SHOP.find(x=>x.id===id)?.material,'stamina_tonic')
+ })
+ test('material drops follow tier chance x drop multiplier x stamina state',()=>{
+  const raid=RAID_BY_ID.lord,base=getRaidMaterialChance(raid)
+  const hit=win('lord',{current:100,max:100},()=>0.01),miss=win('lord',{current:100,max:100},()=>0.99)
+  assert.equal(hit.battle.lastVictoryLoot!.materialChance,Math.round(base*1.25*100)/100)
+  assert.equal(hit.battle.lastVictoryLoot!.materialAmount,raid.drops.amount+1) // chance >= 0.85 allows the 25% crit (+1)
+  assert.equal(hit.player.materials[raid.drops.material],raid.drops.amount+1)
+  assert.equal(miss.battle.lastVictoryLoot!.materialAmount,0)
+  assert.equal(miss.player.materials[raid.drops.material]??0,0)
+  const low=win('lord',{current:0,max:100},()=>0.01)
+  assert.equal(low.battle.lastVictoryLoot!.materialChance,Math.round(base*0.5*100)/100)
+  // 0.5 roll: boosted (0.94) hits, low (0.38) misses
+  assert.equal(win('lord',{current:100,max:100},()=>0.5).battle.lastVictoryLoot!.materialAmount,raid.drops.amount)
+  assert.equal(win('lord',{current:0,max:100},()=>0.5).battle.lastVictoryLoot!.materialAmount,0)
+  // drop multiplier (aura) raises the chance
+  const aura=win('lord',{current:100,max:100},()=>0.01,0.4)
+  assert.equal(aura.battle.lastVictoryLoot!.materialChance,0.98)
+  // high-chance tiers can crit for +1
+  const t0=win('tutorial',{current:100,max:100},()=>0.01)
+  assert.equal(t0.battle.lastVictoryLoot!.materialChance,0.98)
+  assert.equal(t0.battle.lastVictoryLoot!.materialAmount,RAID_BY_ID.tutorial.drops.amount+1)
  })
 })

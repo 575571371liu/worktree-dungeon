@@ -17,7 +17,7 @@ export function createV2State(now: number, seed: number): V2State {
       xp: 0,
       classLevels: { novice: 1 },
       classXp: {},
-      materials: {},
+      materials: { stamina_tonic: 2 },
       gold: 0,
       stardust: 0,
       medals: { bronze: 0, silver: 0, gold: 0 },
@@ -40,7 +40,8 @@ export function createV2State(now: number, seed: number): V2State {
       sleeping: false,
       unlockedStage: 0,
       lastOfflineReport: null,
-      lastSavedAt: now
+      lastSavedAt: now,
+      stamina: { current: 100, max: 100, regenCarryMs: 0 }
     },
     roster: {
       schemaVersion: 2,

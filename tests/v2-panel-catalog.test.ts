@@ -1,3 +1,5 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { assert, describe, test } from 'orca/testing'
 import { buildGridV2, type WeaponInstanceV2 } from '../src/engine/grid-v2'
 import { WEAPONS } from '../src/content/weapons'
@@ -5,6 +7,19 @@ import { CLASSES } from '../src/v2/content/classes'
 import { ALLIES, getAllyCombatKit } from '../src/v2/content/allies'
 import { SUMMONS } from '../src/v2/content/summons'
 import { RAIDS, ENDLESS_AFFIXES } from '../src/v2/content/raids'
+import {
+  getAllySprite,
+  getBossSprite,
+  getCampIconSprite,
+  getClassSprite,
+  getConsumableSprite,
+  getFarmPlotSprite,
+  getRankBadgeSprite,
+  getSkillSprite,
+  getSubPartSprite,
+  getSummonSprite,
+  getWeaponSprite
+} from '../src/panel/assets-map.js'
 import {
   MAT_LABELS,
   BUFF_LABELS,
@@ -157,5 +172,40 @@ describe('panel catalog & frontend-backend parity', () => {
     for (const s of SUMMONS) {
       assert.equal(CJK.test(formatSummonBrief(s, 3, true)), false)
     }
+  })
+
+  test('assets-map resolves all classes, allies, summons, raids, weapons, skills, farm plots and badges to real PNG files', () => {
+    const panelDir = path.resolve(process.cwd(), 'src/panel')
+    const verify = (rel: string, ctx: string) => {
+      assert.ok(typeof rel === 'string' && rel.startsWith('assets/') && rel.endsWith('.png'), `invalid asset path for ${ctx}: ${rel}`)
+      const full = path.join(panelDir, rel)
+      assert.ok(fs.existsSync(full), `missing PNG on disk for ${ctx}: ${full}`)
+    }
+    for (const c of CLASSES) {
+      verify(getClassSprite(c.id), `class:${c.id}`)
+      for (const sk of c.skills) verify(getSkillSprite(sk), `classSkill:${c.id}/${sk.id}`)
+    }
+    for (const a of ALLIES) {
+      verify(getAllySprite(a.id, a.element), `ally:${a.id}`)
+      for (const sk of a.skills) verify(getSkillSprite(sk), `allySkill:${a.id}/${sk.id}`)
+    }
+    for (const s of SUMMONS) verify(getSummonSprite(s.id, s.element), `summon:${s.id}`)
+    for (const r of RAIDS) {
+      verify(getBossSprite(r.id, r.element), `raid:${r.id}`)
+      for (const sp of r.subParts || []) verify(getSubPartSprite(sp.id, sp.role), `subPart:${r.id}/${sp.id}`)
+    }
+    for (const w of WEAPONS) verify(getWeaponSprite(w.id, w.series, w.kind, w.rarity), `weapon:${w.id}`)
+    for (const k of ['green', 'blue', 'tonic', 'chest', 'gold', 'stardust']) verify(getConsumableSprite(k), `consumable:${k}`)
+    for (const plot of [
+      { cropId: '', progressMs: 0 },
+      { cropId: 'green_herb', progressMs: 1000 },
+      { cropId: 'green_herb', progressMs: 600000 },
+      { cropId: 'blue_herb', progressMs: 1200000 },
+      { cropId: 'awake_flower', progressMs: 1800000 }
+    ]) {
+      verify(getFarmPlotSprite(plot), `farm:${plot.cropId || 'empty'}:${plot.progressMs}`)
+    }
+    for (let st = 0; st <= 6; st++) verify(getRankBadgeSprite(st), `rankBadge:${st}`)
+    for (const area of ['forge', 'vault', 'gacha', 'farm', 'codex']) verify(getCampIconSprite(area), `camp:${area}`)
   })
 })

@@ -11,6 +11,10 @@ export type V2PlayerState = {
   doubleRateCharge: number; doubleRatePullsLeft: number; pityPickCount: number; potionPool: { green: number; blue: number }
   farm: V2FarmPlot[]; settings: { opsDisguise: boolean; autoSalvageTier: 'off' | 'r' | 'sr'; holdOugi: boolean; faEnabled: boolean; battleSpeed?: 0.25 | 0.5 | 1 | 2 | 3 }
   sleeping: boolean; unlockedStage: number; lastOfflineReport: V2OfflineReport | null; lastSavedAt: number
+  stamina?: { current: number; max: number; regenCarryMs?: number }
+}
+export function getMaxStamina(rank: number): number {
+  return 100 + Math.min(100, Math.max(0, Math.floor(rank) - 1) * 2)
 }
 export type V2Preset = { name: string; classId: string; mainhandUid: string | null; gridUids: (string | null)[]; mainSummonIds: (string | null)[]; subSummonIds: (string | null)[]; allyIds: (string | null)[] }
 export type V2RosterState = { schemaVersion: 2; weapons: WeaponInstanceV2[]; presets: V2Preset[]; activePresetIndex: number; allies: AllyInstanceV2[]; summons: SummonInstanceV2[]; legendaryProgress: Record<string, number> }
@@ -42,6 +46,9 @@ export type V2LootSummary = {
   firstClearChest?: boolean
   stardust?: number
   endlessChest?: boolean
+  materialChance?: number
+  staminaSpent?: number
+  staminaMode?: 'boosted' | 'low'
 }
 export type V2BossRuntime = { hp: number; maxHp: number; attack: number; element: ElementType; charge: number; chargeMax: number; defenseDown: number; attackDown: number; buffs: string[]; vulnerable: number; noPotion: number; hitShield?: number }
 export type V2OmenRuntime = { id: string; kind: 'charge' | 'hp'; cancelRule: V2CancelRule; damage: number; hits: number; aoe?: boolean; progress: number }
@@ -89,6 +96,7 @@ export type V2Action =
   | { type: 'gacha.pull'; count: 1 | 10 } | { type: 'gacha.pick'; id: string } | { type: 'shop.buy'; id: string }
   | { type: 'farm.plant'; index: number; cropId: string } | { type: 'settings.set'; settings: Partial<V2PlayerState['settings']> }
   | { type: 'sleep.set'; sleeping: boolean }
+  | { type: 'stamina.drink'; count?: number }
   | { type: 'work.focus'; minutes: number } | { type: 'work.complete'; outcome: string; durationMs: number }
   | { type: 'work.archive'; worktree: string; minutes: number; at: number }
 export type V2State = { player: V2PlayerState; roster: V2RosterState; battle: V2BattleState; history: V2HistoryState }

@@ -19,7 +19,8 @@ export const MAT_LABELS = {
   weapon_scrap: { zh: '武器碎片', ops: 'scrap' },
   weapon_stone: { zh: '万能突破石', ops: 'wpn_tok' },
   summon_stone: { zh: '召唤突破石', ops: 'smn_tok' },
-  gem_core: { zh: '词条核心', ops: 'mod_core' }
+  gem_core: { zh: '词条核心', ops: 'mod_core' },
+  stamina_tonic: { zh: '体力药剂', ops: 'energy_tonic' }
 }
 
 export const BUFF_LABELS = {
@@ -270,6 +271,32 @@ export function currencyLabel(currency, opsMode) {
     case 'stardust': return opsMode ? 'Dust' : '星尘'
     default: return String(currency || '')
   }
+}
+
+export function awakePathLabel(pathId, opsMode) {
+  const found = AWAKE_PATHS.find((p) => p.id === pathId)
+  if (found) return opsMode ? found.ops : found.zh
+  return pathId ? String(pathId) : '-'
+}
+
+export function gemLabel(gemId, opsMode) {
+  if (!gemId) return ''
+  if (gemId === 'cap') return opsMode ? 'Cap+10%' : '伤害上限+10%'
+  const found = GEM2_OPTIONS.find((g) => g.id === gemId)
+  if (found) return opsMode ? found.ops : found.zh
+  return String(gemId)
+}
+
+export function formatCropYield(crop, opsMode) {
+  if (!crop) return ''
+  const mins = Math.max(1, Math.round((crop.durationMs || 60000) / 60000))
+  const outLbl =
+    crop.output === 'green'
+      ? (opsMode ? 'Green Rx' : '绿药')
+      : crop.output === 'blue'
+        ? (opsMode ? 'Blue Rx' : '蓝药')
+        : matLabel(crop.output, opsMode)
+  return `${mins}m ${opsMode ? '->' : '→'} ${outLbl}+${crop.amount || 1}`
 }
 
 export function simulateGridMetrics(weapons, weaponById, aura, partyUnitKinds) {

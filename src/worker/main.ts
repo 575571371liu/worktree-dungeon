@@ -8,7 +8,7 @@ import { ALLIES, getAllyCombatKit, getMainhandOugiBonus } from '../v2/content/al
 import { CLASSES } from '../v2/content/classes'
 import { CROPS } from '../v2/content/farm'
 import { GACHA_RATES, MEDAL_SHOP, PICK_IDS } from '../v2/content/gacha'
-import { ENDLESS_AFFIXES, RAID_BY_ID, RAIDS } from '../v2/content/raids'
+import { ENDLESS_AFFIXES, getRaidMaterialChance, getRaidStaminaCost, RAID_BY_ID, RAIDS } from '../v2/content/raids'
 import { countProgressFacts } from '../v2/engine/progression'
 import { SUMMONS } from '../v2/content/summons'
 import { V2Error } from '../v2/engine/errors'
@@ -17,6 +17,7 @@ import { createV2State } from '../v2/engine/initial'
 import { resolveOffline } from '../v2/engine/offline'
 import { buildParty } from '../v2/engine/party'
 import { dispatchV2Action, stepV2Tick, syncCodex } from '../v2/engine/reducer'
+import { restoreStamina } from '../v2/engine/battle'
 import { addFocusMinutes, archiveFocus, awardAgentChest, workAura } from '../v2/engine/work-aura'
 import type { V2Action, V2State } from '../v2/protocol'
 import {
@@ -218,7 +219,7 @@ export class V2WorkerRuntime {
       allyUncapCosts: ALLY_UNCAP_COSTS,
       legendaryStages: LEGENDARY_STAGES,
       summons: SUMMONS,
-      raids: RAIDS,
+      raids: RAIDS.map((r) => ({ ...r, staminaCost: getRaidStaminaCost(r), drops: { ...r.drops, materialChance: getRaidMaterialChance(r) } })),
       endlessAffixes: ENDLESS_AFFIXES,
       gachaRates: GACHA_RATES,
       pickIds: PICK_IDS,
@@ -248,6 +249,7 @@ export class V2WorkerRuntime {
     return [
       p.rank, p.gold, p.stardust, p.focusChests, p.unlockedStage, p.sleeping ? 1 : 0,
       p.potionPool.green, p.potionPool.blue,
+      Math.floor(p.stamina?.current ?? 0), p.materials.stamina_tonic ?? 0,
       this.state.roster.weapons.length, this.state.roster.allies.length, this.state.roster.summons.length,
       b.activeRaidId || '', b.turn, b.result || '',
       b.result ? Math.ceil((b.respawnMs || 0) / 1000) : 0,
@@ -335,7 +337,7 @@ export class V2WorkerRuntime {
       if (this.focusAccumMs >= FOCUS_MINUTE_MS) {
         const mins = Math.floor(this.focusAccumMs / FOCUS_MINUTE_MS)
         this.focusAccumMs -= mins * FOCUS_MINUTE_MS
-        this.state.player = addFocusMinutes(this.state.player, mins)
+        this.state.player = restoreStamina(addFocusMinutes(this.state.player, mins), mins * 2)
         this.persistence.markDirty()
       }
     }
@@ -483,7 +485,7 @@ export class V2WorkerRuntime {
 
       if (status === 'done' && outcome === 'success' && durationMs >= 30_000) {
         const before = this.state.player.focusChests
-        this.state.player = awardAgentChest(this.state.player, outcome, durationMs)
+        this.state.player = restoreStamina(awardAgentChest(this.state.player, outcome, durationMs), 10)
         if (this.state.player.focusChests > before) {
           if (ws) ws.chestsEarned++
           this.persistence.markDirty()
@@ -501,7 +503,7 @@ export class V2WorkerRuntime {
         if (this.focusAccumMs >= FOCUS_MINUTE_MS) {
           const mins = Math.floor(this.focusAccumMs / FOCUS_MINUTE_MS)
           this.focusAccumMs -= mins * FOCUS_MINUTE_MS
-          this.state.player = addFocusMinutes(this.state.player, mins)
+          this.state.player = restoreStamina(addFocusMinutes(this.state.player, mins), mins * 2)
           this.persistence.markDirty()
         }
       }

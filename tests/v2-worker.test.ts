@@ -183,6 +183,19 @@ describe('v2 worker & persistence', () => {
       assert.equal(catRes.allies.length, 36)
       assert.equal(catRes.summons.length, 14)
       assert.equal(catRes.raids.length, 32)
+      const lordRaid = (catRes.raids as Array<{ id: string; staminaCost: number; drops: { materialChance: number } }>).find((r) => r.id === 'lord')!
+      assert.equal(lordRaid.staminaCost, 4)
+      assert.equal(lordRaid.drops.materialChance, 0.75)
+      const shop = (catRes as unknown as { medalShop: Array<{ id: string }> }).medalShop
+      assert.ok(shop.some((x) => x.id === 'bronze_tonic') && shop.some((x) => x.id === 'dust_tonic'))
+
+      const drink = (await mock.handlers.get('action.dispatch')!({ type: 'stamina.drink' })) as {
+        ok: boolean
+        state: { player: { stamina: { current: number; max: number }; materials: Record<string, number> } }
+      }
+      assert.equal(drink.ok, true)
+      assert.equal(drink.state.player.stamina.current, 150)
+      assert.equal(drink.state.player.materials.stamina_tonic, 1)
 
       const startRes = (await mock.handlers.get('action.dispatch')!({
         type: 'raid.start',
@@ -269,8 +282,10 @@ describe('v2 worker & persistence', () => {
       dragon_core: 30,
       weapon_scrap: 999,
       awakening_stone: 50,
-      gem_core: 20
+      gem_core: 20,
+      stamina_tonic: 999
     }
+    state.player.stamina = { current: 249, max: 200, regenCarryMs: 179999 }
     runtime.state = state
     const playerBytes = Buffer.byteLength(JSON.stringify(state.player), 'utf8')
     const syncBytes = Buffer.byteLength(JSON.stringify(runtime.buildStatePayload()), 'utf8')
@@ -411,6 +426,45 @@ describe('legacy class experience compatibility',()=>{
    bad.player.allyXp = { unknown_ally: 10 }
    assert.equal(validateV2Save(bad, 0).ok, false)
   } finally {
+   await deactivate()
+  }
+ })
+})
+
+describe('legacy saves without stamina',()=>{
+ test('import fills stamina from rank and stays within byte budgets',()=>{
+  const state=createV2State(0,1)
+  state.player.rank=26
+  const old=JSON.parse(JSON.stringify(state));delete old.player.stamina
+  const result=validateV2Save(old,0)
+  assert.equal(result.ok,true)
+  if(result.ok){
+   assert.deepEqual(result.state.player.stamina,{current:150,max:150,regenCarryMs:0})
+   assert.ok(Buffer.byteLength(JSON.stringify(result.state.player),'utf8')<16384)
+   const sync=new V2WorkerRuntime(createMockOrca().orca);sync.state=result.state
+   assert.ok(Buffer.byteLength(JSON.stringify(sync.buildStatePayload()),'utf8')<32768)
+  }
+  const bad=JSON.parse(JSON.stringify(state));bad.player.stamina={current:-1,max:100}
+  assert.equal(validateV2Save(bad,0).ok,false)
+  const over=JSON.parse(JSON.stringify(state));over.player.rank=1;over.player.stamina={current:5000,max:9999,regenCarryMs:0}
+  const clamped=validateV2Save(over,0)
+  assert.equal(clamped.ok,true)
+  if(clamped.ok)assert.deepEqual(clamped.state.player.stamina,{current:100+50,max:100,regenCarryMs:0})
+ })
+ test('worker routes work completion and focus into stamina and tonic purchases',async()=>{
+  const mock=createMockOrca()
+  await activate(mock.orca)
+  try{
+   const exported=(await mock.handlers.get('save.export')!()) as ReturnType<typeof createV2State>
+   exported.player.stamina={current:20,max:100,regenCarryMs:0}
+   exported.player.medals.bronze=2
+   const imp=(await mock.handlers.get('save.import')!({raw:JSON.stringify(exported)})) as {ok:boolean}
+   assert.equal(imp.ok,true)
+   for(const fn of mock.events.get('agent.status.changed')??[])fn({workspaceId:'wt1',paneId:'p1',status:'done',outcome:'success',durationMs:35000})
+   const buy=(await mock.handlers.get('action.dispatch')!({type:'shop.buy',id:'bronze_tonic'})) as {ok:boolean;state:{player:{materials:Record<string,number>}}}
+   assert.equal(buy.ok,true)
+   assert.equal(buy.state.player.materials.stamina_tonic,4)
+  }finally{
    await deactivate()
   }
  })

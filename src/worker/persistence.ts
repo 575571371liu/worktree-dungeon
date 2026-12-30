@@ -8,6 +8,7 @@ import { SUMMON_BY_ID } from '../v2/content/summons'
 import { createV2State } from '../v2/engine/initial'
 import { syncCodex } from '../v2/engine/reducer'
 import { DEFAULT_RNG_SEED } from '../engine/rng'
+import { getMaxStamina } from '../v2/protocol'
 import type {
   V2BattleState,
   V2HistoryState,
@@ -127,9 +128,10 @@ function normalizePlayer(raw: Record<string, unknown>, base: V2PlayerState, now:
     return { ...base.farm[i] }
   })
 
+  const rank = isFiniteNonNegative(raw.rank) ? Math.max(1, Math.floor(raw.rank)) : base.rank
   return {
     schemaVersion: 2,
-    rank: isFiniteNonNegative(raw.rank) ? Math.max(1, Math.floor(raw.rank)) : base.rank,
+    rank,
     xp: isFiniteNonNegative(raw.xp) ? raw.xp : base.xp,
     classLevels,
     classXp,
@@ -169,8 +171,16 @@ function normalizePlayer(raw: Record<string, unknown>, base: V2PlayerState, now:
     lastOfflineReport: isPlainObject(raw.lastOfflineReport)
       ? (raw.lastOfflineReport as V2PlayerState['lastOfflineReport'])
       : null,
-    lastSavedAt: isFiniteNonNegative(raw.lastSavedAt) ? raw.lastSavedAt : now
+    lastSavedAt: isFiniteNonNegative(raw.lastSavedAt) ? raw.lastSavedAt : now,
+    stamina: normalizeStamina(raw.stamina, rank)
   }
+}
+
+function normalizeStamina(raw: unknown, rank: number): NonNullable<V2PlayerState['stamina']> {
+  const max = getMaxStamina(rank)
+  if (!isPlainObject(raw) || !isFiniteNonNegative(raw.current)) return { current: max, max, regenCarryMs: 0 }
+  const carry = isFiniteNonNegative(raw.regenCarryMs) ? Math.min(180_000, Math.floor(raw.regenCarryMs)) : 0
+  return { current: Math.min(max + 50, Math.floor(raw.current)), max, regenCarryMs: carry }
 }
 
 function normalizeRoster(raw: Record<string, unknown>, base: V2RosterState): V2RosterState {
@@ -395,6 +405,14 @@ export function validateV2Save(raw: Record<string, unknown>, now: number): SaveV
   checkNum('player.pityPickCount', p.pityPickCount)
   checkNum('player.unlockedStage', p.unlockedStage, 6)
   checkNum('player.lastSavedAt', p.lastSavedAt)
+  if (p.stamina !== undefined) {
+    if (isPlainObject(p.stamina)) {
+      checkNum('player.stamina.current', p.stamina.current)
+      checkNum('player.stamina.max', p.stamina.max)
+    } else {
+      push('player.stamina', '体力字段必须为对象', 'stamina must be an object')
+    }
+  }
 
   if (isPlainObject(p.materials)) {
     for (const [k, v] of Object.entries(p.materials)) {

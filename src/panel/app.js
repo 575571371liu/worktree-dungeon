@@ -7,17 +7,20 @@ import {
   SALVAGE_TIERS,
   TAB_DEFS,
   analyzeSquadForRaid,
+  awakePathLabel,
   buffLabel,
   currencyLabel,
   endlessAffixLabel,
   esc,
   findDropSources,
   fmtNum,
+  formatCropYield,
   formatGridDelta,
   formatSharedBonus,
   formatSkillEffects,
   formatSummonBrief,
   formatWeaponStats,
+  gemLabel,
   labelOf,
   matLabel,
   pct,
@@ -37,6 +40,7 @@ let state = null
 let catalog = null
 let activeTab = 'battle'
 let selectedRaidId = 'tutorial'
+let raidSelectionInitialized = false
 let selectedWeaponUid = ''
 let selectedStarMat = 'weapon_scrap'
 let selectedGem2 = 'highHp'
@@ -45,9 +49,11 @@ let forgeFilterSeries = 'all'
 let forgeFilterElement = 'all'
 let selectedPickId = ''
 let lastPullText = ''
+let savePanelMode = null // null | 'export' | 'import'
 let exportText = ''
 let importText = ''
 let confirmReset = false
+let dismissedOfflineKey = ''
 let logsExpanded = false
 let activeGridSlot = null
 let gridPickerElement = 'all'
@@ -61,30 +67,7 @@ let battleInspectSkill = 0
 let lastAnimatedActionAt = 0
 let prevBattleSnap = null
 let bossBeatTimer = null
-let lootExpanded = true
-
-function renderUnitBuffPills(u, idx, isGuarding, ops) {
-  const pills = []
-  if ((u.invincible || 0) > 0) pills.push(`<span class="buff-pill bp-invuln">${tr(ops, '无敌', 'INV')}${u.invincible}${tr(ops, '回', 'T')}</span>`)
-  if (isGuarding) pills.push(`<span class="buff-pill bp-guard">${tr(ops, '防-70%', 'GRD-70%')}</span>`)
-  if (u.elemShield && u.elemShield.turns > 0) {
-    const elLbl = elementLabel(u.elemShield.element)
-    pills.push(`<span class="buff-pill bp-elem-${esc(u.elemShield.element)}">${esc(elLbl)}${tr(ops, '盾', 'Shd')}-${Math.round((u.elemShield.reduce || 0) * 100)}%</span>`)
-  }
-  if ((u.shield || 0) > 0) pills.push(`<span class="buff-pill bp-shield">${tr(ops, '白盾', 'SHD')}${fmtNum(u.shield)}</span>`)
-  if ((u.taunt || 0) > 0) pills.push(`<span class="buff-pill bp-taunt">${tr(ops, '嘲讽', 'TNT')}${u.taunt}</span>`)
-  if ((u.endure || 0) > 0) pills.push(`<span class="buff-pill bp-endure">${tr(ops, '免死', 'END')}${u.endure}</span>`)
-  if ((u.evade || 0) > 0) pills.push(`<span class="buff-pill bp-evade">${tr(ops, '闪避', 'EVD')}${u.evade}</span>`)
-  const hasWaterRegen = idx > 0 && u.element === 'water' && u.hp > 0
-  if (hasWaterRegen || (u.debuffs || []).includes('regen')) {
-    pills.push(`<span class="buff-pill bp-regen">${tr(ops, '再生', 'Regen')}</span>`)
-  }
-  for (const db of u.debuffs || []) {
-    if (db === 'regen') continue
-    pills.push(`<span class="buff-pill bp-debuff">${esc(buffLabel(db, ops))}</span>`)
-  }
-  return pills.length ? pills.join('') : `<span class="muted" style="font-size:10px">${tr(ops, '无增益', 'No buffs')}</span>`
-}
+let lootExpanded = false
 
 let pointerDownInBody = false
 let selectFocused = false
@@ -96,29 +79,6 @@ let lastBattleStructKey = ''
 let lastForgeStructKey = ''
 let toastTimer = null
 let toastData = null
-
-const spriteStatus = new Map()
-function spriteHtml(src, cls) {
-  if (opsMode()) return ''
-  const st = spriteStatus.get(src)
-  if (st === 'ok') return `<img class="sprite-img ${cls}" src="${esc(src)}" alt="">`
-  if (st === 'missing' || st === 'loading') return ''
-  spriteStatus.set(src, 'loading')
-  if (typeof Image !== 'undefined') {
-    const probe = new Image()
-    probe.onload = () => {
-      spriteStatus.set(src, 'ok')
-      render(true)
-    }
-    probe.onerror = () => {
-      spriteStatus.set(src, 'missing')
-    }
-    probe.src = src
-  } else {
-    spriteStatus.set(src, 'missing')
-  }
-  return ''
-}
 
 async function request(name, input) {
   if (!orca?.host?.call) return Promise.reject(new Error('Orca host unavailable'))
@@ -167,6 +127,11 @@ function weaponSeriesLabel(seriesId) {
   return seriesLabel(seriesId, catalog?.weaponSeries, opsMode())
 }
 
+function weaponKindLabel(kind) {
+  const def = byId(catalog?.weaponKinds, kind)
+  return def ? labelOf(def, opsMode(), kind) : (kind || '')
+}
+
 function elementLabel(el) {
   const def = byId(catalog?.elements, el)
   return def ? labelOf(def, opsMode(), el) : el
@@ -189,11 +154,6 @@ function summonLabel(id) {
 
 function raidLabel(id) {
   const def = byId(catalog?.raids, id)
-  return def ? labelOf(def, opsMode(), id) : id
-}
-
-function cropLabel(id) {
-  const def = byId(catalog?.crops, id)
   return def ? labelOf(def, opsMode(), id) : id
 }
 
@@ -234,10 +194,15 @@ function equippedUids(roster) {
 
 function syncSelections() {
   if (!state || !catalog) return
-  if (state.battle?.activeRaidId) {
-    selectedRaidId = state.battle.activeRaidId
+  if (!raidSelectionInitialized) {
+    if (state.battle?.activeRaidId && byId(catalog.raids, state.battle.activeRaidId)) {
+      selectedRaidId = state.battle.activeRaidId
+    } else if (!byId(catalog.raids, selectedRaidId)) {
+      selectedRaidId = catalog.raids[0]?.id || 'tutorial'
+    }
+    raidSelectionInitialized = true
   } else if (!byId(catalog.raids, selectedRaidId)) {
-    selectedRaidId = catalog.raids[0]?.id || 'tutorial'
+    selectedRaidId = state.battle?.activeRaidId || catalog.raids[0]?.id || 'tutorial'
   }
   const weapons = state.roster?.weapons || []
   if (!weapons.some((w) => w[0] === selectedWeaponUid)) {
@@ -278,6 +243,114 @@ async function dispatch(action) {
   }
 }
 
+function renderUnitBuffPills(u, idx, isGuarding, ops) {
+  const pills = []
+  if ((u.invincible || 0) > 0) pills.push(`<span class="buff-pill bp-invuln">${tr(ops, '无敌', 'INV')}${u.invincible}${tr(ops, '回', 'T')}</span>`)
+  if (isGuarding) pills.push(`<span class="buff-pill bp-guard">${tr(ops, '防-70%', 'GRD-70%')}</span>`)
+  if (u.elemShield && u.elemShield.turns > 0) {
+    const elLbl = elementLabel(u.elemShield.element)
+    pills.push(`<span class="buff-pill bp-elem-${esc(u.elemShield.element)}">${esc(elLbl)}${tr(ops, '盾', 'Shd')}-${Math.round((u.elemShield.reduce || 0) * 100)}% (${u.elemShield.turns}${tr(ops, '回', 'T')})</span>`)
+  }
+  if ((u.shield || 0) > 0) pills.push(`<span class="buff-pill bp-shield">${tr(ops, '白盾', 'SHD')} ${fmtNum(u.shield)}</span>`)
+  if ((u.taunt || 0) > 0) pills.push(`<span class="buff-pill bp-taunt">${tr(ops, '嘲讽', 'TNT')} ${u.taunt}${tr(ops, '回', 'T')}</span>`)
+  if ((u.endure || 0) > 0) pills.push(`<span class="buff-pill bp-endure">${tr(ops, '免死', 'END')}×${u.endure}</span>`)
+  if ((u.evade || 0) > 0) pills.push(`<span class="buff-pill bp-evade">${tr(ops, '闪避', 'EVD')}×${u.evade}</span>`)
+  const hasWaterRegen = idx > 0 && u.element === 'water' && u.hp > 0
+  if (hasWaterRegen || (u.debuffs || []).includes('regen')) {
+    pills.push(`<span class="buff-pill bp-regen">${tr(ops, '再生', 'Regen')}</span>`)
+  }
+  for (const db of u.debuffs || []) {
+    if (db === 'regen') continue
+    pills.push(`<span class="buff-pill bp-debuff">${esc(buffLabel(db, ops))}</span>`)
+  }
+  return pills.join('')
+}
+
+function computeBossStatusMeta(b, bossRaid, ops) {
+  if (b.pendingOmen) {
+    const ruleMeta = OMEN_RULE_LABELS[b.pendingOmen.cancelRule.kind]
+    const ruleName = ruleMeta ? (ops ? ruleMeta.ops : ruleMeta.zh) : b.pendingOmen.cancelRule.kind
+    const omenDef = bossRaid
+      ? [bossRaid.chargeOmen, ...(bossRaid.hpTriggers || []).map((x) => x.omen)].find((o) => o.id === b.pendingOmen.id) || bossRaid.chargeOmen
+      : null
+    const omenName = omenDef ? labelOf(omenDef, ops, t('强力攻击', 'Heavy load')) : t('强力攻击', 'Heavy load')
+    const scope = b.pendingOmen.aoe ? t('[全体]', '[AOE]') : t('[单体]', '[1T]')
+    return {
+      cls: 'boss-status-slot boss-status-omen',
+      text: `${t('预警', 'ALERT')} ${scope} ${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
+    }
+  }
+  if (b.result) {
+    if (!b.faEnabled) {
+      return {
+        cls: 'boss-status-slot boss-status-result',
+        text: b.result === 'won'
+          ? t('讨伐成功！手动模式不会自动开下一场，可点击下方「再次挑战」', 'Cleared! Manual mode paused — click Battle Again below.')
+          : t('队伍战败，手动模式请点击下方「再次挑战」', 'Wiped — click Battle Again below.')
+      }
+    }
+    const waitSec = Math.max(1, Math.ceil((b.respawnMs || 0) / 1000))
+    return {
+      cls: 'boss-status-slot boss-status-result',
+      text: b.result === 'won'
+        ? t(`讨伐成功！${waitSec}s 后自动进入下一场`, `Cleared! Next run in ${waitSec}s`)
+        : t(`队伍战败，${waitSec}s 后自动重整挑战…`, `Wiped, retrying in ${waitSec}s…`)
+    }
+  }
+  const hpTriggers = bossRaid?.hpTriggers || []
+  const triggeredMarks = b.triggeredHpMarks || []
+  const nextTrigger = hpTriggers.find((trDef) => !triggeredMarks.includes(trDef.hpPct))
+  if (nextTrigger) {
+    const scope = nextTrigger.omen.aoe ? t('[全体]', '[AOE]') : t('[单体]', '[1T]')
+    return {
+      cls: 'boss-status-slot boss-status-idle',
+      text: `${t('下个血线', 'Next HP')}: ${nextTrigger.hpPct}% ${scope} ${labelOf(nextTrigger.omen, ops, nextTrigger.omen.id)}`
+    }
+  }
+  return {
+    cls: 'boss-status-slot boss-status-idle',
+    text: t('交战中 · Boss 普攻 [单体]', 'Engaged · Boss normal [1T]')
+  }
+}
+
+function computeVsBarState(b, ops) {
+  if (b.result) {
+    if (!b.faEnabled) {
+      return {
+        cls: b.result === 'won' ? 'battle-vs-bar vs-heal' : 'battle-vs-bar vs-down',
+        dir: b.result === 'won' ? '✦' : '·',
+        text: b.result === 'won'
+          ? t('本场结算完成（手动模式）', 'Clear complete (Manual mode)')
+          : t('战斗结束（手动模式）', 'Battle ended (Manual mode)')
+      }
+    }
+    const waitSec = Math.max(1, Math.ceil((b.respawnMs || 0) / 1000))
+    return {
+      cls: b.result === 'won' ? 'battle-vs-bar vs-heal' : 'battle-vs-bar vs-down',
+      dir: b.result === 'won' ? '✦' : '·',
+      text: b.result === 'won'
+        ? t(`本场结算完成 · ${waitSec}s 后开启下一场`, `Clear complete · next run in ${waitSec}s`)
+        : t(`队伍休整中 · ${waitSec}s 后重开`, `Regrouping · restart in ${waitSec}s`)
+    }
+  }
+  const la = b.lastAction
+  if (!la) {
+    return {
+      cls: 'battle-vs-bar',
+      dir: '·',
+      text: t('等待首轮交锋…', 'Waiting for first strike…')
+    }
+  }
+  const text = ops ? la.ops : la.zh
+  if (la.burstUnits?.length) {
+    return { cls: 'battle-vs-bar vs-burst', dir: la.burstUnits.length >= 2 ? '▲▲' : '▲', text }
+  }
+  if (la.kind === 'potion' || (la.kind === 'skill' && (la.zh.includes('回血') || la.zh.includes('净化') || la.zh.includes('复活')))) {
+    return { cls: 'battle-vs-bar vs-heal', dir: '✦', text }
+  }
+  return { cls: 'battle-vs-bar vs-up', dir: '▲', text }
+}
+
 function renderTopbar() {
   if (!slotTopbar || !state) return
   const p = state.player
@@ -296,8 +369,8 @@ function renderTopbar() {
         <span class="badge badge-warn mono" data-tb="chests"></span>
       </div>
       <div class="topbar-actions">
-        <button class="btn btn-sm ${ops ? 'btn-active' : ''}" data-act="toggle-ops">${ops ? 'Ops:ON' : t('伪装', 'Ops')}</button>
-        <button class="btn btn-sm ${p.sleeping ? 'btn-active' : ''}" data-act="toggle-sleep">${p.sleeping ? t('唤醒', 'Wake') : t('休眠', 'Sleep')}</button>
+        <button class="btn btn-xs ${ops ? 'btn-active' : ''}" data-act="toggle-ops" title="${t('切换低调伪装模式', 'Toggle monochrome ops disguise')}">${ops ? 'Ops' : t('伪装', 'Ops')}</button>
+        <button class="btn btn-xs ${p.sleeping ? 'btn-active' : ''}" data-act="toggle-sleep" title="${t('休眠时暂停战斗与补给园并隐藏状态栏', 'Pause ticks and hide status bar')}">${p.sleeping ? t('唤醒', 'Wake') : t('休眠', 'Sleep')}</button>
       </div>`
   }
   const rankEl = slotTopbar.querySelector('[data-tb="rank"]')
@@ -305,12 +378,21 @@ function renderTopbar() {
   const auraEl = slotTopbar.querySelector('[data-tb="aura"]')
   const chestEl = slotTopbar.querySelector('[data-tb="chests"]')
   if (rankEl) {
-    rankEl.textContent = `Lv.${p.rank} · S${p.unlockedStage}`
-    rankEl.title = `${t('经验', 'XP')}: ${p.xp} / ${Math.round(400 * Math.pow(Math.max(1, p.rank), 1.65))}`
+    rankEl.textContent = `Lv.${p.rank}·S${p.unlockedStage}`
+    rankEl.title = `${t('等级', 'Rank')} ${p.rank} · ${t('阶段', 'Stage')} S${p.unlockedStage} · ${t('经验', 'XP')} ${p.xp}/${Math.round(400 * Math.pow(Math.max(1, p.rank), 1.65))}`
   }
-  if (raidEl) raidEl.textContent = `${raidName}${b.activeRaidId ? ` T${b.turn}` : ''}`
-  if (auraEl) auraEl.textContent = `${t('专注', 'Aura')} +${auraPct}%`
-  if (chestEl) chestEl.textContent = `${p.focusChests}${t('匣', 'q')}`
+  if (raidEl) {
+    raidEl.textContent = `${raidName}${b.activeRaidId ? ` T${b.turn}` : ''}`
+    raidEl.title = b.activeRaidId ? `${raidName} · ${t('回合', 'Turn')} ${b.turn}` : t('当前未在战斗中', 'Idle')
+  }
+  if (auraEl) {
+    auraEl.textContent = `${t('专注', 'Aura')}+${auraPct}%`
+    auraEl.title = t(`活跃 Worktree 专注加成：战斗速度 +${auraPct}%，掉率 +${Math.round(auraPct * 0.25)}%`, `Active Worktree aura: speed +${auraPct}%, drop +${Math.round(auraPct * 0.25)}%`)
+  }
+  if (chestEl) {
+    chestEl.textContent = `${p.focusChests}${t('匣', 'q')}`
+    chestEl.title = t(`祈愿宝箱：${p.focusChests}（前往祈愿页抽取）`, `Focus crates: ${p.focusChests} (use in Queue tab)`)
+  }
 }
 
 function renderTabs() {
@@ -326,12 +408,41 @@ function renderTabs() {
   }
 }
 
+function renderGlobalBanners() {
+  const p = state.player
+  const ops = opsMode()
+  const parts = []
+  if (p.sleeping) {
+    parts.push(`
+      <div class="banner banner-warn">
+        <span>${t('休眠模式中：自动战斗与补给园已暂停。', 'Sleep mode active: auto-battle and supply garden are paused.')}</span>
+        <button class="btn btn-xs btn-primary" data-act="toggle-sleep">${t('立即唤醒', 'Wake')}</button>
+      </div>`)
+  }
+  const rep = p.lastOfflineReport
+  const repKey = rep ? `${rep.elapsedMs}|${rep.clears}|${rep.zh}` : ''
+  if (rep && rep.elapsedMs > 0 && repKey !== dismissedOfflineKey) {
+    const mins = Math.max(1, Math.round(rep.elapsedMs / 60000))
+    const summary = ops ? rep.ops : rep.zh
+    const clearsTxt = rep.clears > 0 ? ` (${t(`通关 ${rep.clears} 次`, `${rep.clears} clears`)})` : ''
+    parts.push(`
+      <div class="banner banner-info">
+        <span>${t(`离线 ${mins} 分钟`, `Offline ${mins}m`)}：${esc(summary)}${esc(clearsTxt)}</span>
+        <button class="btn btn-xs" data-act="dismiss-offline" data-key="${esc(repKey)}">${t('知道了', 'OK')}</button>
+      </div>`)
+  }
+  return parts.join('')
+}
+
 function renderBattleTab() {
   const p = state.player
   const b = state.battle
   const r = state.roster
   const ops = opsMode()
+  const pre = activePreset()
+  const hasMainhand = Boolean(pre?.mainhandUid)
   const raids = catalog?.raids || []
+
   const raidOptions = RAID_TIER_GROUPS.map((grp) => {
     const groupRaids = raids.filter((rd) => (rd.tier ?? 0) === grp.tier)
     if (!groupRaids.length) return ''
@@ -361,19 +472,36 @@ function renderBattleTab() {
       : ''
 
   const nextHint = state.nextStageHint
-    ? (ops ? state.nextStageHint.en : state.nextStageHint.zh)
-    : t('已全部开放。', 'All stages unlocked.')
+    ? `<div class="muted" style="margin-top:4px">${t('下一阶段', 'Next stage')}: ${esc(ops ? state.nextStageHint.en : state.nextStageHint.zh)}</div>`
+    : ''
+
+  const startBtnLabel = !b.activeRaidId
+    ? t('开战', 'Start')
+    : selectedRaidId !== b.activeRaidId
+      ? t('切换', 'Switch')
+      : t('重开', 'Restart')
+
+  const noMainhandBanner = !hasMainhand
+    ? `<div class="banner banner-warn">
+        <span>${t('当前编成未装备主手武器，无法开始或自动推进战斗。', 'No mainhand equipped in active preset — battle cannot start.')}</span>
+        <button class="btn btn-xs btn-primary" data-act="goto-grid-main">${t('去装主手', 'Equip')}</button>
+      </div>`
+    : ''
 
   const boss = b.boss
   const bossRaid = b.activeRaidId ? byId(raids, b.activeRaidId) : null
   const bossHpPct = boss ? Math.max(0, Math.min(100, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100))) : 0
+  const subParts = b.subParts || []
+  const targetIdx = b.targetIndex || 0
+  const hasShieldSub = subParts.some((sp) => sp.hp > 0 && sp.role === 'shield')
   const bossBuffs = boss
     ? [
+        hasShieldSub ? t('护盾翼减伤-35%', 'Ward -35%') : '',
         boss.hitShield > 0 ? `${t('计数盾', 'HitShd')} ${boss.hitShield}${t('层', '')}` : '',
         boss.defenseDown > 0 ? `${t('破甲', 'DEF-')} ${pct(boss.defenseDown)}` : '',
         boss.attackDown > 0 ? `${t('降攻', 'ATK-')} ${pct(boss.attackDown)}` : '',
-        boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}T` : '',
-        boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}T` : '',
+        boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}${t('回', 'T')}` : '',
+        boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}${t('回', 'T')}` : '',
         ...(boss.buffs || []).map((bf) => buffLabel(bf, ops))
       ].filter(Boolean)
     : []
@@ -382,175 +510,79 @@ function renderBattleTab() {
   const triggeredMarks = b.triggeredHpMarks || []
   const phaseTotal = hpTriggers.length + 1
   const phaseNow = Math.min(phaseTotal, triggeredMarks.length + 1)
-  const nextTrigger = hpTriggers.find((trDef) => !triggeredMarks.includes(trDef.hpPct))
   const hpTicksHtml = hpTriggers.map((trDef) => {
     const done = triggeredMarks.includes(trDef.hpPct)
     return `<span class="boss-hp-tick ${done ? 'done' : ''}" style="left:${trDef.hpPct}%" title="${esc(`${trDef.hpPct}% ${labelOf(trDef.omen, ops, trDef.omen.id)}`)}"></span>`
   }).join('')
-  const subParts = b.subParts || []
-  const targetIdx = b.targetIndex || 0
-  const hasShieldSub = subParts.some((sp) => sp.hp > 0 && sp.role === 'shield')
-  const roleLabel = (role) => role === 'shield' ? t('护盾翼-35%', 'Ward-35%') : role === 'heal' ? t('治愈翼+3%', 'Mend+3%') : t('攻伐翼', 'Strike')
+
+  const roleLabel = (role) => role === 'shield' ? t('护盾-35%', 'Ward-35%') : role === 'heal' ? t('回血+3%', 'Mend+3%') : t('攻伐翼', 'Strike')
   const subPartsHtml = subParts.length
     ? `<div class="subpart-grid">${subParts.map((sp, i) => {
         const spPct = Math.max(0, Math.min(100, Math.round((sp.hp / Math.max(1, sp.maxHp)) * 100)))
         const isTgt = targetIdx === i + 1 && sp.hp > 0
         const dead = sp.hp <= 0
         return `<button class="subpart-card ${isTgt ? 'targeted' : ''} ${dead ? 'dead' : ''}" data-act="battle-target" data-target="${i + 1}" data-live="sub-card-${i}" ${dead ? 'disabled' : ''}>
-          <div class="row-between" style="gap:4px">
-            <span class="ellipsis"><strong>${esc(ops ? sp.opsName : sp.name)}</strong></span>
+          <div class="row-between-nowrap">
+            <strong class="ellipsis">${esc(ops ? sp.opsName : sp.name)}</strong>
             <span class="muted mono nowrap" data-live="sub-tgt-${i}">${dead ? t('已击破', 'Down') : isTgt ? t('锁定', 'TGT') : roleLabel(sp.role)}</span>
           </div>
           <div class="bar"><div class="bar-fill bar-boss" data-live="sub-bar-${i}" style="width:${spPct}%"></div></div>
-          <div class="row-between muted mono" style="font-size:10px">
+          <div class="row-between-nowrap muted mono" style="font-size:10px">
             <span data-live="sub-hp-${i}">${fmtNum(sp.hp)}/${fmtNum(sp.maxHp)}</span>
-            <span data-live="sub-chg-${i}">${sp.role === 'atk' ? renderPips(sp.charge, sp.chargeMax) : roleLabel(sp.role)}</span>
+            <span data-live="sub-chg-${i}">${sp.role === 'atk' ? renderPips(sp.charge, sp.chargeMax) : `${spPct}%`}</span>
           </div>
         </button>`
       }).join('')}</div>`
     : ''
 
-  const statusSlotMeta = b.pendingOmen
-    ? (() => {
-        const ruleMeta = OMEN_RULE_LABELS[b.pendingOmen.cancelRule.kind]
-        const ruleName = ruleMeta ? (ops ? ruleMeta.ops : ruleMeta.zh) : b.pendingOmen.cancelRule.kind
-        const omenName = bossRaid
-          ? labelOf(
-              [bossRaid.chargeOmen, ...(bossRaid.hpTriggers || []).map((x) => x.omen)].find((o) => o.id === b.pendingOmen.id) || bossRaid.chargeOmen,
-              ops,
-              t('强力攻击', 'Heavy load')
-            )
-          : t('强力攻击', 'Heavy load')
-        return {
-          cls: 'boss-status-slot boss-status-omen',
-          text: `${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : t('[单体] ', '[1T] ')}${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
-        }
-      })()
-    : b.result
-      ? (() => {
-          const waitSec = Math.max(1, Math.ceil((b.respawnMs || 0) / 1000))
-          return {
-            cls: 'boss-status-slot boss-status-result',
-            text:
-              b.result === 'won'
-                ? t(`讨伐成功！${waitSec}s 后进入下一场（可查看下方战利品）`, `Cleared! Next run in ${waitSec}s`)
-                : t(`战败重整中，${waitSec}s 后重新挑战…`, `Wiped, regrouping in ${waitSec}s…`)
-          }
-        })()
-      : {
-          cls: 'boss-status-slot boss-status-idle',
-          text: nextTrigger
-            ? `${t('下个血线', 'Next HP')}: ${nextTrigger.hpPct}% ${nextTrigger.omen.aoe ? t('[全体] ', '[AOE] ') : t('[单体] ', '[1T] ')}${labelOf(nextTrigger.omen, ops, nextTrigger.omen.id)}`
-            : t('交战中 · Boss 普攻 [单体]', 'Engaged · Boss normal [1T]')
-        }
-  const statusSlotHtml = `<div class="${statusSlotMeta.cls}" data-live="boss-status">${esc(statusSlotMeta.text)}</div>`
-
-  const la = b.lastAction
-  const formatBossActionLine = (action) => {
-    if (!action) return t('等待首轮交锋…', 'Waiting for first strike…')
-    const base = ops ? action.ops : action.zh
-    if (action.bossHit) {
-      const bh = action.bossHit
-      const scope = bh.aoe
-        ? t('[全体命中]', '[AOE]')
-        : `${t('[单体→#', '[1T->#')}${(bh.targets?.[0] ?? 0) + 1}]`
-      return `${base} · Boss ${scope}`
-    }
-    return base
-  }
-  const bossImpactText = formatBossActionLine(la)
-  const bossFxTone = !la
-    ? ''
-    : la.burstUnits?.length
-      ? 'fx-burst'
-      : la.kind === 'attack' || la.zh.includes('伤害')
-        ? 'fx-dmg'
-        : (la.zh.includes('破甲') || la.zh.includes('降攻') || la.zh.includes('充能') || la.zh.includes('驱散'))
-          ? 'fx-debuff'
-          : ''
+  const statusSlotMeta = boss ? computeBossStatusMeta(b, bossRaid, ops) : null
+  const statusSlotHtml = statusSlotMeta
+    ? `<div class="${statusSlotMeta.cls}" data-live="boss-status">${esc(statusSlotMeta.text)}</div>`
+    : ''
 
   const bossCard = boss
     ? `
       <div class="card boss-card el-${esc(boss.element)}" data-live="boss-card">
         <span class="fx-float-tag mono" data-live="boss-float"></span>
-        <div class="boss-head">
-          ${spriteHtml(`assets/bosses/${b.activeRaidId}.png`, 'sprite-boss')}
-          <div style="min-width:0;flex:1">
-            <div class="row-between">
-              <div class="ellipsis" style="display:flex;align-items:center;gap:4px;min-width:0">
-                <strong class="ellipsis">${esc(labelOf(bossRaid, ops, b.activeRaidId))}${bossRaid?.endless ? ` L${curLayer}` : ''}</strong>
-                <span class="badge el-badge-${esc(boss.element)}">${esc(elementLabel(boss.element))}</span>
-                ${phaseTotal > 1 ? `<span class="phase-pill mono" data-live="boss-phase">P${phaseNow}/${phaseTotal}</span>` : ''}
-                ${subParts.length ? `<button class="btn btn-xs ${targetIdx === 0 ? 'btn-primary' : ''}" data-act="battle-target" data-target="0" data-live="boss-main-tgt">${targetIdx === 0 ? t('锁定本体', 'Main TGT') : t('切本体', 'Main')}</button>` : ''}
-              </div>
-              <div class="mono nowrap" data-live="boss-hp-txt">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
-            </div>
-            <div class="boss-hp-wrap"><div class="bar-stage-hp"><div class="bar-ghost" data-live="boss-hp-ghost" style="width:${bossHpPct}%"></div><div class="bar-fill bar-boss" data-live="boss-hp-bar" style="width:${bossHpPct}%"></div></div>${hpTicksHtml}</div>
-            <div class="row-between" style="gap:8px">
-              <div class="pips nowrap" data-live="boss-pips">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
-              <div class="muted ellipsis" data-live="boss-buffs">${[hasShieldSub ? t('护盾翼减伤-35%', 'Ward -35%') : '', ...bossBuffs].filter(Boolean).length ? esc([hasShieldSub ? t('护盾翼减伤-35%', 'Ward -35%') : '', ...bossBuffs].filter(Boolean).join(' · ')) : t('无状态', 'No effects')}</div>
-            </div>
+        <div class="row-between-nowrap">
+          <div class="row-nowrap ellipsis" style="gap:4px">
+            <strong class="ellipsis">${esc(labelOf(bossRaid, ops, b.activeRaidId))}${bossRaid?.endless ? ` L${curLayer}` : ''}</strong>
+            <span class="badge el-badge-${esc(boss.element)}">${esc(elementLabel(boss.element))}</span>
+            ${phaseTotal > 1 ? `<span class="phase-pill mono" data-live="boss-phase">P${phaseNow}/${phaseTotal}</span>` : ''}
+            ${subParts.length ? `<button class="btn btn-xs ${targetIdx === 0 ? 'btn-primary' : ''}" data-act="battle-target" data-target="0" data-live="boss-main-tgt">${targetIdx === 0 ? t('锁定本体', 'Main TGT') : t('切本体', 'Main')}</button>` : ''}
           </div>
+          <div class="mono nowrap" data-live="boss-hp-txt">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
+        </div>
+        <div class="boss-hp-wrap"><div class="bar-stage-hp"><div class="bar-ghost" data-live="boss-hp-ghost" style="width:${bossHpPct}%"></div><div class="bar-fill bar-boss" data-live="boss-hp-bar" style="width:${bossHpPct}%"></div></div>${hpTicksHtml}</div>
+        <div class="row-between-nowrap" style="gap:8px">
+          <div class="pips nowrap" data-live="boss-pips">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
+          <div class="muted ellipsis" data-live="boss-buffs">${bossBuffs.length ? esc(bossBuffs.join(' · ')) : t('无状态', 'No effects')}</div>
         </div>
         ${subPartsHtml}
         ${statusSlotHtml}
       </div>`
-    : `<div class="card"><div class="muted">${t('当前待命，请选择副本后开战。', 'Idle. Select a raid and start.')}</div></div>`
+    : `<div class="card"><div class="muted">${t('当前待命，请选择副本后点击「开战」。', 'Idle. Choose a raid above and click Start.')}</div></div>`
 
-  const vsBarHtml = boss
-    ? `<div class="battle-vs-bar ${la?.burstUnits?.length ? 'vs-burst' : la?.kind === 'potion' ? 'vs-heal' : la ? 'vs-up' : ''}" data-live="vs-bar">
-        <span class="vs-dir" data-live="vs-dir">${la?.burstUnits?.length ? '▲▲' : la?.kind === 'potion' ? '✦' : la ? '▲' : '·'}</span>
-        <span class="ellipsis" data-live="boss-fx">${esc(bossImpactText)}</span>
+  const vsMeta = boss ? computeVsBarState(b, ops) : null
+  const vsBarHtml = vsMeta
+    ? `<div class="${vsMeta.cls}" data-live="vs-bar">
+        <span class="vs-dir" data-live="vs-dir">${vsMeta.dir}</span>
+        <span data-live="boss-fx">${esc(vsMeta.text)}</span>
       </div>`
     : ''
-
-  const greenDisabled = !boss || b.result || b.potionsLeft.green <= 0 || boss.noPotion > 0 || lowestAliveAllyIndex(b.units) < 0
-  const blueDisabled = !boss || b.result || b.potionsLeft.blue <= 0 || boss.noPotion > 0 || !b.units.some((u) => u.hp > 0 && u.hp < u.maxHp)
 
   const rawSpd = p.settings?.battleSpeed
   const curSpeed = rawSpd === 0.25 || rawSpd === 0.5 || rawSpd === 2 || rawSpd === 3 ? rawSpd : 1
   const controlBar = `
     <div class="card">
-      <div class="row">
-        <button class="btn btn-sm ${b.faEnabled ? 'btn-active' : ''}" data-act="toggle-fa">FA: ${b.faEnabled ? t('开', 'ON') : t('关', 'OFF')}</button>
-        <button class="btn btn-sm ${curSpeed !== 1 ? 'btn-active' : ''}" data-act="cycle-speed" title="${t('切换速度: 0.25× / 0.5× / 1× / 2× / 3×', 'Cycle speed: 0.25x / 0.5x / 1x / 2x / 3x')}">${t('速度', 'Spd')}: ${curSpeed}×</button>
-        <button class="btn btn-sm ${b.holdOugi ? 'btn-active' : ''}" data-act="toggle-hold">${b.holdOugi ? t('必杀: 留槽', 'Burst: Hold') : t('必杀: 自动', 'Burst: Auto')}</button>
-        <button class="btn btn-sm ${b.guardAllQueued ? 'btn-active' : ''}" data-act="guard-all" data-live="guard-all-btn" ${!boss || b.result ? 'disabled' : ''}>${t('全队防御', 'Guard All')}</button>
+      <div class="grid-4">
+        <button class="btn btn-sm ${b.faEnabled ? 'btn-active' : ''}" data-act="toggle-fa" title="${t('开启后自动施放技能并推进回合', 'Auto-cast skills and advance turns')}">${t('自动', 'Auto')}:${b.faEnabled ? t('开', 'ON') : t('关', 'OFF')}</button>
+        <button class="btn btn-sm ${curSpeed !== 1 ? 'btn-active' : ''}" data-act="cycle-speed" title="${t('切换战斗速度: 0.25× / 0.5× / 1× / 2× / 3×', 'Cycle speed: 0.25x / 0.5x / 1x / 2x / 3x')}">${t('速度', 'Spd')}:${curSpeed}×</button>
+        <button class="btn btn-sm ${b.holdOugi ? 'btn-active' : ''}" data-act="toggle-hold" title="${t('留槽可攒满多人必杀一起触发连锁', 'Hold burst gauges to sync chains')}">${b.holdOugi ? t('必杀:留', 'Bst:Hold') : t('必杀:放', 'Bst:Auto')}</button>
+        <button class="btn btn-sm ${b.guardAllQueued ? 'btn-active' : ''}" data-act="guard-all" data-live="guard-all-btn" ${!boss || b.result ? 'disabled' : ''} title="${t('下回合全队防御，受到伤害降低 70%', 'Guard all units next turn (-70% dmg)')}">${b.guardAllQueued ? t('已全防', 'Guarded') : t('全队防', 'Guard')}</button>
       </div>
     </div>`
 
-  const greenTargetBtns = (b.units || []).map((u, idx) => {
-    const dis = !boss || b.result || b.potionsLeft.green <= 0 || boss.noPotion > 0 || u.hp <= 0 || u.hp >= u.maxHp
-    return `<button class="btn btn-sm" data-act="potion-green-unit" data-unit="${idx}" data-live="cons-green-u-${idx}" ${dis ? 'disabled' : ''}>${esc(unitDisplayName(u, idx))}</button>`
-  }).join('')
-
-  const farmSummary = (p.farm || []).reduce((acc, plot) => {
-    acc[plot.cropId] = (acc[plot.cropId] || 0) + 1
-    return acc
-  }, {})
-  const farmText = Object.entries(farmSummary)
-    .map(([cid, n]) => `${cropLabel(cid)}×${n}`)
-    .join(' · ')
-
-  const consumablesCard = `
-    <div class="card">
-      <div class="card-title">
-        <span>${t('消耗品栏', 'Consumables')}</span>
-        <span class="muted mono" data-live="cons-stock">${boss?.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}T` : `${t('库存', 'Stock')} ${p.potionPool.green}/${p.potionPool.blue}`}</span>
-      </div>
-      <div class="row-between" style="margin-bottom:5px">
-        <span><strong>${t('绿药 (单体+50%)', 'Green (+50% 1)')}</strong> <span class="muted mono" data-live="cons-green-left">${b.potionsLeft.green}/2</span></span>
-        <button class="btn btn-sm" data-act="potion-green" data-live="cons-green-btn" ${greenDisabled ? 'disabled' : ''}>${t('急救最低血', 'Heal Lowest')}</button>
-      </div>
-      ${b.units?.length ? `<div class="row" style="margin-bottom:6px">${greenTargetBtns}</div>` : ''}
-      <div class="row-between">
-        <span><strong>${t('蓝药 (全队+40%)', 'Blue (+40% All)')}</strong> <span class="muted mono" data-live="cons-blue-left">${b.potionsLeft.blue}/1</span></span>
-        <button class="btn btn-sm" data-act="potion-blue" data-live="cons-blue-btn" ${blueDisabled ? 'disabled' : ''}>${t('全队治疗', 'Heal Squad')}</button>
-      </div>
-      ${farmText ? `<div class="muted ellipsis" style="margin-top:5px">${t('后台补给', 'Auto Supply')}: ${esc(farmText)}</div>` : ''}
-    </div>`
-
-  const pre = activePreset()
   const unitCards = (b.units || []).map((u, idx) => {
     const shieldVal = Math.max(0, Math.round(u.shield || 0))
     const effDenom = Math.max(1, u.maxHp, u.hp + shieldVal)
@@ -564,8 +596,8 @@ function renderBattleTab() {
     const canManual = !b.faEnabled && boss && !b.result && u.hp > 0
     const isGuarding = Boolean((u.guard || b.guardAllQueued) && u.hp > 0)
     const isActingUnit = b.lastAction?.kind === 'skill' && b.lastAction.unitIndex === idx
-    const isBurstUnit = Boolean(b.lastAction?.burstUnits?.includes(idx))
     const isDrawerOpen = battleInspectUnit === idx
+
     const skillChipsHtml = skills.map((sk, sIdx) => {
       const cd = u.skillCds?.[sIdx] || 0
       const skName = labelOf(sk, ops, sk.id)
@@ -574,32 +606,18 @@ function renderBattleTab() {
       const effTxt = formatSkillEffects(sk.effects, ops)
       const castingCls = isActingUnit && b.lastAction.skillIndex === sIdx ? 'skill-casting' : ''
       const inspCls = isDrawerOpen && battleInspectSkill === sIdx ? 'is-inspected' : ''
-      const title = `${skName} (CD ${sk.cd}${t('回合', 'T')}${cd > 0 ? ` · ${t('剩', 'CD')} ${cd}` : ` · ${t('就绪', 'Ready')}`})：${effTxt}`
-      if (canManual && cd === 0) {
-        return `<button class="skill-chip skill-${sk.color} is-ready ${castingCls} ${inspCls}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
-      }
-      return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'} ${castingCls} ${inspCls}" data-act="inspect-battle-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
+      const title = `${skName} (CD ${sk.cd}${t('回', 'T')}${cd > 0 ? ` · ${t('剩', 'CD')} ${cd}` : ` · ${t('就绪', 'Ready')}`})：${effTxt}`
+      const actName = canManual && cd === 0 ? 'cast-skill' : 'inspect-battle-skill'
+      return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'} ${castingCls} ${inspCls}" data-act="${actName}" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
     }).join('')
 
-    const guardBtnHtml = canManual
-      ? `<button class="btn btn-xs ${isGuarding ? 'btn-active' : ''}" data-act="guard-unit" data-unit="${idx}">${isGuarding ? t('防-70%', 'GRD') : t('防', 'Guard')}</button>`
+    const rightHeadHtml = canManual
+      ? `<button class="btn btn-xs ${isGuarding ? 'btn-active' : ''}" data-act="guard-unit" data-unit="${idx}">${isGuarding ? t('防-70%', 'GRD') : t('防御', 'Guard')}</button>`
       : isGuarding
-        ? `<span class="guard-pill" data-live="u-guard-${idx}">${t('防御-70%', 'GRD-70%')}</span>`
-        : `<span class="mono muted" data-live="u-hp-pct-${idx}" style="font-size:10px">${hpRatio}%</span>`
+        ? `<span class="guard-pill" data-live="u-guard-${idx}">${t('防-70%', 'GRD-70%')}</span>`
+        : `<span class="mono muted" data-live="u-hp-pct-${idx}" style="font-size:10.5px">${hpRatio}%</span>`
 
     const buffPillsHtml = renderUnitBuffPills(u, idx, isGuarding, ops)
-    const castSk = isActingUnit ? skills[b.lastAction.skillIndex] : null
-    const castLine = isActingUnit && b.lastAction
-      ? (ops ? b.lastAction.ops : b.lastAction.zh).replace(/^#\d+\s+\S+\s+/, '▶ ')
-      : isBurstUnit
-        ? `${t('★ 释放必杀', '★ BURST')}${b.lastAction?.burstBonusZh ? ` · ${ops ? b.lastAction.burstBonusOps : b.lastAction.burstBonusZh}` : ''}`
-        : ''
-    const statusText = castLine || t('待命中', 'Ready')
-    const statusFxCls = isBurstUnit
-      ? 'fx-text-burst'
-      : castLine && castSk
-        ? `fx-text fx-text-${castSk.color}`
-        : ''
     const chargeText = `${u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`}${chgReady ? (u.charge >= 200 ? '⚡⚡' : '⚡') : ''}`
     const hpMeterHtml = shieldVal > 0
       ? `${fmtNum(u.hp)}<span class="shield-num">+${fmtNum(shieldVal)}</span>`
@@ -609,27 +627,27 @@ function renderBattleTab() {
       <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''} ${isActingUnit ? 'unit-acting' : ''} ${isGuarding ? 'unit-guarding' : ''} ${isDrawerOpen ? 'unit-selected' : ''}" data-live="u-card-${idx}">
         <span class="fx-float-tag mono" data-live="u-float-${idx}"></span>
         <div class="unit-card-head">
-          <button class="unit-head-btn" data-act="toggle-battle-unit" data-unit="${idx}" title="${t('查看与操作角色技能', 'Inspect / cast unit skills')}">
+          <button class="unit-head-btn" data-act="toggle-battle-unit" data-unit="${idx}" title="${t('点击查看或手动施放技能', 'Inspect or cast unit skills')}">
             <span class="unit-ord mono">#${idx + 1}</span>
-            ${spriteHtml(`assets/${idx === 0 ? 'classes' : 'allies'}/${u.id}.png`, 'sprite-unit')}
             <strong class="ellipsis">${esc(unitDisplayName(u, idx))}</strong>
-            <span class="unit-el">${esc(elementLabel(u.element))}</span>
+            <span class="unit-el el-badge-${esc(u.element)}">${esc(elementLabel(u.element))}</span>
           </button>
-          ${guardBtnHtml}
+          ${rightHeadHtml}
+        </div>
+        <div class="meter-grid">
+          <div class="meter-row">
+            <span class="meter-lbl">${t('生命', 'HP')}</span>
+            <div class="bar bar-hp-stack grow"><div class="bar-ghost" data-live="u-hp-ghost-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-hp" data-live="u-hp-bar-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-shield" data-live="u-shd-bar-${idx}" style="width:${shdBarPct}%"></div></div>
+            <span class="meter-val mono" data-live="u-hp-txt-${idx}">${hpMeterHtml}</span>
+          </div>
+          <div class="meter-row">
+            <span class="meter-lbl">${t('必杀', 'Bst')}</span>
+            <div class="bar grow"><div class="bar-fill bar-charge ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-bar-${idx}" style="width:${chgRatio}%"></div></div>
+            <span class="meter-val mono ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-txt-${idx}">${chargeText}</span>
+          </div>
         </div>
         <div class="skill-chip-row">${skillChipsHtml}</div>
-        <div class="meter-row">
-          <span class="meter-lbl">${t('生命', 'HP')}</span>
-          <div class="bar bar-hp-stack grow"><div class="bar-ghost" data-live="u-hp-ghost-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-hp" data-live="u-hp-bar-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-shield" data-live="u-shd-bar-${idx}" style="width:${shdBarPct}%"></div></div>
-          <span class="meter-val mono" data-live="u-hp-txt-${idx}">${hpMeterHtml}</span>
-        </div>
-        <div class="meter-row">
-          <span class="meter-lbl">${t('必杀', 'Bst')}</span>
-          <div class="bar grow"><div class="bar-fill bar-charge ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-bar-${idx}" style="width:${chgRatio}%"></div></div>
-          <span class="meter-val mono ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-txt-${idx}">${chargeText}</span>
-        </div>
         <div class="unit-buff-bar" data-live="u-buffs-${idx}">${buffPillsHtml}</div>
-        <div class="unit-status-line muted ${statusFxCls}" data-live="u-status-${idx}" title="${esc(statusText)}">${esc(statusText)}</div>
       </div>`
   }).join('')
 
@@ -675,10 +693,10 @@ function renderBattleTab() {
     }
     return `
       <div class="battle-skill-drawer">
-        <div class="row-between">
-          <strong>#${idx + 1} ${esc(unitDisplayName(u, idx))} [${esc(elementLabel(u.element))}]</strong>
-          <div class="row" style="gap:4px">
-            <span class="muted mono" data-live="bsk-stat">${fmtNum(u.hp)}/${fmtNum(u.maxHp)} · ${t('必杀', 'Bst')} ${u.charge}%</span>
+        <div class="row-between-nowrap">
+          <strong class="ellipsis">#${idx + 1} ${esc(unitDisplayName(u, idx))} [${esc(elementLabel(u.element))}]</strong>
+          <div class="row-nowrap" style="gap:4px">
+            <span class="muted mono nowrap" data-live="bsk-stat">${fmtNum(u.hp)}/${fmtNum(u.maxHp)} · ${t('必杀', 'Bst')} ${u.charge}%</span>
             <button class="btn btn-xs" data-act="close-battle-drawer">${t('收起', 'Close')}</button>
           </div>
         </div>
@@ -687,35 +705,59 @@ function renderBattleTab() {
       </div>`
   })()
 
-  const summonSlots = pre ? [...(pre.mainSummonIds || []), ...(pre.subSummonIds || [])] : Array(6).fill(null)
-  const manualSummonHtml = !b.faEnabled && boss && !b.result
+  const summonSlots = pre ? [...(pre.mainSummonIds || []), ...(pre.subSummonIds || [])] : []
+  const equippedSummons = summonSlots
+    .map((sid, i) => ({ sid, i }))
+    .filter(({ sid }) => sid && (r.summons || []).some((s) => s[0] === sid))
+  const manualSummonHtml = !b.faEnabled && boss && !b.result && equippedSummons.length > 0
     ? `<div class="card">
         <div class="card-title"><span>${t('召唤快捷栏', 'Summons')}</span></div>
-        <div class="grid-6">
-          ${summonSlots.map((sid, i) => {
+        <div class="grid-3">
+          ${equippedSummons.map(({ sid, i }) => {
             const cd = b.summonCds?.[i] || 0
-            const owned = sid && (r.summons || []).some((s) => s[0] === sid)
-            const lbl = sid ? summonLabel(sid) : t('空', 'Empty')
-            return `<button class="btn btn-sm" data-act="cast-summon" data-slot="${i}" ${!owned || cd > 0 ? 'disabled' : ''}>${esc(lbl)}${cd > 0 ? ` (${cd})` : ''}</button>`
+            return `<button class="btn btn-sm" data-act="cast-summon" data-slot="${i}" ${cd > 0 ? 'disabled' : ''}>${esc(summonLabel(sid))}${cd > 0 ? ` (${cd})` : ''}</button>`
           }).join('')}
         </div>
       </div>`
     : ''
 
-  const turnBtn = !b.faEnabled && boss && !b.result
-    ? `<button class="btn btn-turn" data-act="next-turn">${t('攻击 / 推进回合', 'Attack / Next Turn')}</button>`
+  const turnBtn = !b.faEnabled && boss
+    ? b.result
+      ? `<button class="btn btn-turn" data-act="raid-restart">${t('再次挑战', 'Battle Again')}</button>`
+      : `<button class="btn btn-turn" data-act="next-turn">${t('攻击 / 推进回合', 'Attack / Next Turn')}</button>`
     : ''
 
-  const logs = [...(b.logs || [])].reverse()
-  const latestLog = logs[0] ? (ops ? logs[0].ops : logs[0].zh) : t('暂无记录', 'No logs')
-  const logsHtml = logs.length
-    ? logs.map((entry) => `<div class="log-item log-${entry.tone || 'info'}">${esc(ops ? entry.ops : entry.zh)}</div>`).join('')
-    : `<div class="muted">${t('暂无战斗记录。', 'No battle logs yet.')}</div>`
+  const greenDisabled = !boss || b.result || b.potionsLeft.green <= 0 || boss.noPotion > 0 || lowestAliveAllyIndex(b.units) < 0
+  const blueDisabled = !boss || b.result || b.potionsLeft.blue <= 0 || boss.noPotion > 0 || !b.units.some((u) => u.hp > 0 && u.hp < u.maxHp)
+  const greenTargetBtns = (b.units || []).map((u, idx) => {
+    const dis = !boss || b.result || b.potionsLeft.green <= 0 || boss.noPotion > 0 || u.hp <= 0 || u.hp >= u.maxHp
+    const nm = unitDisplayName(u, idx)
+    return `<button class="btn btn-xs" data-act="potion-green-unit" data-unit="${idx}" data-live="cons-green-u-${idx}" ${dis ? 'disabled' : ''} title="${esc(t(`对 #${idx + 1} ${nm} 使用绿药 (+50% 生命)`, `Use Green Rx on #${idx + 1} ${nm}`))}">#${idx + 1} ${esc(nm.slice(0, 3))}</button>`
+  }).join('')
+
+  const consumablesCard = boss
+    ? `<div class="card">
+        <div class="card-title">
+          <span>${t('战斗药水', 'Battle Potions')}</span>
+          <span class="muted mono" data-live="cons-stock">${boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}${t('回', 'T')}` : `${t('库存', 'Stock')} ${t('绿', 'G')}${p.potionPool.green}/${t('蓝', 'B')}${p.potionPool.blue}`}</span>
+        </div>
+        <div class="row-between-nowrap" style="margin-bottom:5px">
+          <span><strong>${t('绿药 (+50%单体)', 'Green (+50% 1)')}</strong> <span class="muted mono" data-live="cons-green-left">${b.potionsLeft.green}/2</span></span>
+          <button class="btn btn-xs" data-act="potion-green" data-live="cons-green-btn" ${greenDisabled ? 'disabled' : ''}>${t('急救最低血', 'Heal Lowest')}</button>
+        </div>
+        ${b.units?.length ? `<div class="grid-4" style="margin-bottom:6px">${greenTargetBtns}</div>` : ''}
+        <div class="row-between-nowrap">
+          <span><strong>${t('蓝药 (+40%全队)', 'Blue (+40% All)')}</strong> <span class="muted mono" data-live="cons-blue-left">${b.potionsLeft.blue}/1</span></span>
+          <button class="btn btn-xs" data-act="potion-blue" data-live="cons-blue-btn" ${blueDisabled ? 'disabled' : ''}>${t('全队治疗', 'Heal Squad')}</button>
+        </div>
+      </div>`
+    : ''
 
   const loot = b.lastVictoryLoot
   const lootCardHtml = loot
     ? (() => {
         const isFresh = b.result === 'won'
+        const showBody = lootExpanded || isFresh
         const wDef = loot.weaponId ? byId(catalog?.weapons, loot.weaponId) : null
         const wRar = (wDef?.rarity || 'r').toLowerCase()
         const chips = [
@@ -733,36 +775,43 @@ function renderBattleTab() {
           ...(loot.endlessChest ? [`<span class="loot-chip loot-hi">${t('5层宝箱 +1', '5F Crate +1')}</span>`] : [])
         ]
         return `<div class="card loot-card ${isFresh ? 'loot-fresh' : ''}" data-live="loot-card">
-          <div class="row-between">
-            <strong>${isFresh ? t('讨伐成功 · 战利品结算', 'Victory · Loot Summary') : t('上次战利品结算', 'Last Loot')} · ${esc(raidLabel(loot.raidId))}</strong>
-            <button class="btn btn-xs" data-act="toggle-loot">${lootExpanded ? t('收起', 'Hide') : t('展开', 'Show')}</button>
+          <div class="row-between-nowrap">
+            <strong class="ellipsis">${isFresh ? t('讨伐成功 · 战利品', 'Victory · Loot') : t('上次战利品', 'Last Loot')} · ${esc(raidLabel(loot.raidId))}</strong>
+            ${isFresh ? '' : `<button class="btn btn-xs" data-act="toggle-loot">${lootExpanded ? t('收起', 'Hide') : t('展开', 'Show')}</button>`}
           </div>
-          ${lootExpanded || isFresh ? `<div class="loot-grid">${chips.join('')}</div>` : ''}
+          ${showBody ? `<div class="loot-grid">${chips.join('')}</div>` : ''}
         </div>`
       })()
     : ''
 
+  const logs = [...(b.logs || [])].reverse()
+  const latestLog = logs[0] ? (ops ? logs[0].ops : logs[0].zh) : t('暂无记录', 'No logs')
+  const logsHtml = logs.length
+    ? logs.map((entry) => `<div class="log-item log-${entry.tone || 'info'}">${esc(ops ? entry.ops : entry.zh)}</div>`).join('')
+    : `<div class="muted">${t('暂无战斗记录。', 'No battle logs yet.')}</div>`
+
   return `
+    ${noMainhandBanner}
     <div class="card">
-      <div class="row">
+      <div class="row-nowrap">
         <select class="inp grow" data-sel="raid">${raidOptions}</select>
-        <button class="btn btn-primary" data-act="raid-start">${t('开战', 'Start')}</button>
-        <button class="btn" data-act="raid-stop" ${!b.activeRaidId ? 'disabled' : ''}>${t('撤退', 'Stop')}</button>
+        <button class="btn btn-sm btn-primary" data-act="raid-start" ${!hasMainhand ? 'disabled' : ''}>${startBtnLabel}</button>
+        <button class="btn btn-sm" data-act="raid-stop" ${!b.activeRaidId ? 'disabled' : ''}>${t('撤退', 'Stop')}</button>
       </div>
       ${specialRaidHint}
-      <div class="muted" style="margin-top:4px">${t('下一阶段', 'Next stage')}: ${esc(nextHint)}</div>
+      ${nextHint}
     </div>
     ${bossCard}
     ${vsBarHtml}
     ${controlBar}
-    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}${b.guardAllQueued ? ` <span class="guard-pill">${t('全队防御 -70%', 'Guard All -70%')}</span>` : ''}</span><span class="muted">${b.faEnabled ? t('点角色/技能查看或施放', 'Click unit/skill') : t('点就绪技能直放', 'Click ready skill')}</span></div><div class="squad-grid-2x2">${unitCards}</div>${battleDrawerHtml}</div>` : ''}
-    ${lootCardHtml}
-    ${manualSummonHtml}
+    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}${b.guardAllQueued ? ` <span class="guard-pill">${t('全队防-70%', 'Guard All')}</span>` : ''}</span><span class="muted">${b.faEnabled ? t('点名称/技能看详情', 'Click unit/skill') : t('点就绪技能直放', 'Click ready skill')}</span></div><div class="squad-list">${unitCards}</div>${battleDrawerHtml}</div>` : ''}
     ${turnBtn}
+    ${manualSummonHtml}
+    ${lootCardHtml}
     ${consumablesCard}
     <div class="card card-logs">
       <button class="card-toggle" data-act="toggle-logs" aria-expanded="${logsExpanded ? 'true' : 'false'}">
-        <span>${logsExpanded ? '▾' : '▸'} ${t('战斗日志', 'Logs')} <span class="muted mono" data-live="log-count">${logs.length}/20</span></span>
+        <span class="nowrap">${logsExpanded ? '▾' : '▸'} ${t('战斗日志', 'Logs')} <span class="muted mono" data-live="log-count">${logs.length}/20</span></span>
         ${logsExpanded ? '' : `<span class="muted log-preview" data-live="log-preview">${esc(latestLog)}</span>`}
       </button>
       ${logsExpanded ? `<div class="log-list" data-live="log-list" style="margin-top:6px">${logsHtml}</div>` : ''}
@@ -788,11 +837,6 @@ function groupWeapons(list, eqSet) {
   return Array.from(map.values())
 }
 
-function weaponKindLabel(kind) {
-  const def = byId(catalog?.weaponKinds, kind)
-  return def ? labelOf(def, opsMode(), kind) : (kind || '')
-}
-
 function renderGridTab() {
   const r = state.roster
   const pre = activePreset()
@@ -800,26 +844,33 @@ function renderGridTab() {
   if (!pre) return `<div class="card">${t('无可用编成。', 'No preset available.')}</div>`
 
   const g = state.gridSummary || {}
-  const presetBtns = (r.presets || []).map((p, idx) =>
-    `<button class="btn btn-sm ${idx === r.activePresetIndex ? 'btn-primary' : ''}" data-act="preset-select" data-idx="${idx}">${t('编成', 'P')}${idx + 1}</button>`
-  ).join('')
-
-  const autoBtns = AUTO_GRID_MODES.map((m) =>
-    `<button class="btn btn-sm" data-act="auto-grid" data-mode="${m.id}">${esc(ops ? m.ops : m.zh)}</button>`
-  ).join('')
-
   const p = state.player
+
+  const presetBtns = (r.presets || []).map((_, idx) =>
+    `<button class="btn btn-xs ${idx === r.activePresetIndex ? 'btn-primary' : ''}" data-act="preset-select" data-idx="${idx}">${t('编', 'P')}${idx + 1}</button>`
+  ).join('')
+
+  const autoTips = {
+    dps: t('优先攻击与常规/领主/遗物/连击输出乘区', 'Prioritize ATK and damage multipliers'),
+    crit: t('优先暴击率与满血输出武器', 'Prioritize crit rate and high-HP weapons'),
+    tank: t('优先生命值与残血减伤生存武器', 'Prioritize HP and defensive weapons'),
+    ougi: t('优先伤害上限、真伤与必杀增益武器', 'Prioritize cap, true damage and burst')
+  }
+  const autoBtns = AUTO_GRID_MODES.map((m) =>
+    `<button class="btn btn-xs" data-act="auto-grid" data-mode="${m.id}" title="${esc(autoTips[m.id] || '')}">${esc(ops ? m.ops : m.zh)}</button>`
+  ).join('')
+
   const classOpts = (catalog?.classes || []).map((c) => {
     const lv = p.classLevels?.[c.id] || 1
-    const stageReq = Number(c.unlockStage) || 0
-    const lockTag = stageReq > p.unlockedStage ? ` (S${stageReq})` : ''
+    const tierTag = c.tier > 1 ? `T${c.tier}` : 'T1'
     const kindTag = (c.weaponKinds || []).map((k) => weaponKindLabel(k)).join('/')
     const doneTag = lv >= 20 ? ` ★${formatSharedBonus(c.shared, ops)}` : ''
-    return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`${labelOf(c, ops, c.id)} [${kindTag}] Lv.${lv}/20${lockTag}${doneTag}`)}</option>`
+    return `<option value="${esc(c.id)}" ${c.id === pre.classId ? 'selected' : ''}>${esc(`[${tierTag}] ${labelOf(c, ops, c.id)} (${kindTag}) Lv.${lv}/20${doneTag}`)}</option>`
   }).join('')
   const curClassDef = byId(catalog?.classes, pre.classId)
   const curMainWeapon = (r.weapons || []).find((w) => w[0] === pre.mainhandUid)
   const curMainDef = curMainWeapon ? byId(catalog?.weapons, curMainWeapon[1]) : null
+
   const renderSkillPreviewStrip = (unitKey, def, extraLines = []) => {
     const skills = def?.skills || []
     if (!skills.length) return ''
@@ -828,11 +879,11 @@ function renderGridTab() {
       const skName = labelOf(sk, ops, sk.id)
       const effTxt = formatSkillEffects(sk.effects, ops)
       const selectedCls = isOpen && inspectSkillIdx === idx ? 'is-inspected' : ''
-      return `<button class="skill-chip skill-${esc(sk.color)} ${selectedCls}" data-act="toggle-inspect-unit" data-key="${unitKey}" data-skill="${idx}" title="${esc(`${skName} (CD ${sk.cd}T)：${effTxt}`)}"><span class="skill-chip-txt">${esc(skName)}</span></button>`
+      return `<button class="skill-chip skill-${esc(sk.color)} ${selectedCls}" data-act="toggle-inspect-unit" data-key="${unitKey}" data-skill="${idx}" title="${esc(`${skName} (CD ${sk.cd}${t('回', 'T')})：${effTxt}`)}"><span class="skill-chip-txt">${esc(skName)}</span></button>`
     }).join('')
     const detailRows = isOpen
       ? `<div class="skill-detail-box">
-          <div class="row-between">
+          <div class="row-between-nowrap">
             ${def?.chargeMax === 200 ? `<span class="skill-detail-tag">${t('特性：200% 双发必杀槽', 'Trait: 200% Double Burst Gauge')}</span>` : `<span class="muted">${t('技能与被动详情', 'Skills & Passives')}</span>`}
             <button class="btn btn-xs" data-act="close-inspect-unit">${t('收起', 'Close')}</button>
           </div>
@@ -849,6 +900,7 @@ function renderGridTab() {
       : ''
     return `<div class="skill-chip-row" style="margin:3px 0 4px">${chips}</div>${detailRows}`
   }
+
   const mhOugiInfo = curMainDef && catalog?.mainhandOugi?.[curMainDef.kind]
     ? (['ultimate', 'primal', 'ancient_dragon', 'mastery_relic'].includes(curMainDef.series)
         ? catalog.mainhandOugi[curMainDef.kind].upgraded
@@ -857,7 +909,7 @@ function renderGridTab() {
   const heroExtraLines = mhOugiInfo ? [`${t('主手', 'Main')} · ${ops ? mhOugiInfo.ops : mhOugiInfo.zh}`] : []
   const curClassSkillsHtml = renderSkillPreviewStrip('hero', curClassDef, heroExtraLines)
   const heroLinkHint = curClassDef
-    ? `${t('主角属性随主手', 'Hero elem = Main')}: ${curMainDef ? esc(elementLabel(curMainDef.element)) : t('未装备主手', 'No mainhand')} · ${t('擅长武器', 'Kinds')}: ${esc((curClassDef.weaponKinds || []).map((k) => weaponKindLabel(k)).join('/'))}`
+    ? `${t('主角属性随主手', 'Hero elem = Main')}: ${curMainDef ? esc(elementLabel(curMainDef.element)) : t('未装主手', 'No mainhand')} · ${t('可用主手', 'Kinds')}: ${esc((curClassDef.weaponKinds || []).map((k) => weaponKindLabel(k)).join('/'))}`
     : ''
 
   const unlockedShared = (catalog?.classes || [])
@@ -888,21 +940,47 @@ function renderGridTab() {
   }
 
   const weaponByUid = new Map((r.weapons || []).map((w) => [w[0], w]))
-  const renderWeaponTile = (slotKey, badgeText, uid, isMain) => {
+  const renderMainhandBanner = () => {
+    const isSelected = activeGridSlot === 'main'
+    const needKind = curClassDef?.weaponKinds?.length
+      ? curClassDef.weaponKinds.map((k) => weaponKindLabel(k)).join('/')
+      : ''
+    if (!curMainWeapon || !curMainDef) {
+      return `
+        <button class="wgrid-main-banner el-empty ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="main">
+          <div class="ellipsis"><strong>${t('主手未装备', 'Mainhand Empty')}</strong> · ${t('点击选择', 'Click to equip')}${needKind ? ` [${esc(needKind)}]` : ''}</div>
+          <span class="badge badge-warn nowrap">${t('必填', 'Req')}</span>
+        </button>`
+    }
+    const [, defId, star, slv] = curMainWeapon
+    const rar = (curMainDef.rarity || 'r').toLowerCase()
+    const seriesTxt = weaponSeriesLabel(curMainDef.series)
+    const statTxt = formatWeaponStats(curMainDef.stats, ops)
+    return `
+      <button class="wgrid-main-banner el-${esc(curMainDef.element)} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="main">
+        <div style="min-width:0;flex:1">
+          <div class="row-nowrap" style="gap:4px">
+            <span class="badge nowrap">${t('主手', 'MAIN')}</span>
+            <span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span>
+            <strong class="ellipsis">${esc(weaponLabel(defId))}</strong>
+            <span class="unit-el el-badge-${esc(curMainDef.element)}">${esc(elementLabel(curMainDef.element))}·${esc(weaponKindLabel(curMainDef.kind))}</span>
+          </div>
+          <div class="muted ellipsis" style="margin-top:2px">${esc(seriesTxt)} · ${t('攻', 'ATK')}${curMainDef.attack}${statTxt !== '-' ? ` · ${esc(statTxt)}` : ''}</div>
+        </div>
+        <span class="mono muted nowrap">${star}★ Lv${slv}</span>
+      </button>`
+  }
+
+  const renderSubWeaponTile = (slotIdx, uid) => {
+    const slotKey = String(slotIdx)
     const w = uid ? weaponByUid.get(uid) : null
     const def = w ? byId(catalog?.weapons, w[1]) : null
     const isSelected = activeGridSlot === slotKey
-    const elCls = def ? `el-${def.element}` : 'el-empty'
     if (!w || !def) {
-      const needKind = isMain && curClassDef?.weaponKinds?.length
-        ? curClassDef.weaponKinds.map((k) => weaponKindLabel(k)).join('/')
-        : ''
       return `
-        <button class="wgrid-tile ${isMain ? 'wgrid-main' : ''} el-empty ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}">
-          <div class="wgrid-top"><span class="muted mono">${esc(badgeText)}</span></div>
-          <div class="wgrid-ico wgrid-ico-empty">+</div>
-          <div class="wgrid-name muted">${isMain ? t('请装主手', 'Pick Main') : t('空槽', 'Empty')}</div>
-          ${needKind ? `<div class="wgrid-meta mono">[${esc(needKind)}]</div>` : ''}
+        <button class="wgrid-tile el-empty ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}">
+          <span class="muted mono">#${slotIdx + 1}</span>
+          <span class="muted">+ ${t('空槽', 'Empty')}</span>
         </button>`
     }
     const [, defId, star, slv] = w
@@ -910,17 +988,16 @@ function renderGridTab() {
     const seriesTxt = weaponSeriesLabel(def.series)
     const rar = (def.rarity || 'r').toLowerCase()
     const statTxt = formatWeaponStats(def.stats, ops)
-    const tip = `[${rar.toUpperCase()} · ${seriesTxt}] ${weaponLabel(defId)} ${star}★ SLv${slv} · ${t('攻', 'ATK')}${def.attack}${statTxt && statTxt !== '-' ? ` · ${statTxt}` : ''}`
+    const tip = `[${rar.toUpperCase()} · ${seriesTxt}] ${weaponLabel(defId)} ${star}★ SLv${slv} · ${t('攻', 'ATK')}${def.attack}${statTxt !== '-' ? ` · ${statTxt}` : ''}`
     return `
-      <button class="wgrid-tile ${isMain ? 'wgrid-main' : ''} ${elCls} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}" title="${esc(tip)}">
+      <button class="wgrid-tile el-${esc(def.element)} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}" title="${esc(tip)}">
         <div class="wgrid-top">
-          <span class="mono">${esc(badgeText)}</span>
+          <span class="mono">#${slotIdx + 1}</span>
           <span class="wgrid-top-r"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="wgrid-el">${esc(elementLabel(def.element))}</span></span>
         </div>
-        <div class="wgrid-ico">${spriteHtml(`assets/weapons/${def.id}.png`, 'sprite-weapon')}<span>${esc(kindTxt)}</span></div>
         <div class="wgrid-name">${esc(weaponLabel(defId))}</div>
-        <div class="wgrid-series">${esc(seriesTxt)}</div>
-        <div class="wgrid-meta mono">${star}★ Lv${slv}</div>
+        <div class="wgrid-series">${esc(seriesTxt)} · ${esc(kindTxt)}</div>
+        <div class="wgrid-meta mono"><span>${star}★ Lv${slv}</span><span>${t('攻', 'A')}${def.attack}</span></div>
       </button>`
   }
 
@@ -929,8 +1006,7 @@ function renderGridTab() {
     const isMain = activeGridSlot === 'main'
     const currentUid = isMain ? pre.mainhandUid : pre.gridUids[Number(activeGridSlot)]
     const usedElsewhere = new Set([pre.mainhandUid, ...pre.gridUids].filter((u) => u && u !== currentUid))
-    const classDef = byId(catalog?.classes, pre.classId)
-    const allowedKinds = isMain && classDef?.weaponKinds ? new Set(classDef.weaponKinds) : null
+    const allowedKinds = isMain && curClassDef?.weaponKinds ? new Set(curClassDef.weaponKinds) : null
 
     const candidates = (r.weapons || []).filter((w) => {
       if (usedElsewhere.has(w[0])) return false
@@ -953,7 +1029,7 @@ function renderGridTab() {
     })
 
     const slotTitle = isMain
-      ? t('主手武器', 'Mainhand')
+      ? `${t('主手武器', 'Mainhand')}${curClassDef?.weaponKinds?.length ? ` (${curClassDef.weaponKinds.map((k) => weaponKindLabel(k)).join('/')})` : ''}`
       : `${t('副槽', 'Sub')} #${Number(activeGridSlot) + 1}`
 
     const elemBtns = [
@@ -1016,22 +1092,43 @@ function renderGridTab() {
               ${deltaHtml}
             </button>`
         }).join('')
-      : `<div class="muted" style="padding:6px">${t('没有可装配的武器。', 'No eligible weapons.')}</div>`
+      : `<div class="muted" style="padding:6px">${t('没有符合条件的武器。', 'No eligible weapons.')}</div>`
 
     return `
       <div class="wgrid-picker">
-        <div class="row-between" style="margin-bottom:5px">
-          <strong>${t('编辑槽位', 'Edit Slot')}: ${esc(slotTitle)}</strong>
-          <div class="row" style="gap:4px">
+        <div class="row-between-nowrap" style="margin-bottom:5px">
+          <strong class="ellipsis">${t('选择', 'Pick')}: ${esc(slotTitle)}</strong>
+          <div class="row-nowrap" style="gap:4px">
             ${!isMain && currentUid ? `<button class="btn btn-xs btn-danger" data-act="clear-grid-slot">${t('卸下', 'Clear')}</button>` : ''}
             <button class="btn btn-xs" data-act="close-grid-picker">${t('收起', 'Close')}</button>
           </div>
         </div>
         <div class="row" style="margin-bottom:4px;gap:3px">${elemBtns}</div>
-        <div class="row" style="margin-bottom:6px;gap:4px">${rarBtns}<select class="inp" style="padding:2px 5px;font-size:11px;flex:1" data-sel="grid-series">${pickerSeriesOpts}</select></div>
+        <div class="row-nowrap" style="margin-bottom:6px;gap:4px">${rarBtns}<select class="inp grow" style="padding:2px 5px;font-size:11px" data-sel="grid-series">${pickerSeriesOpts}</select></div>
         <div class="weapon-list">${rowsHtml}</div>
       </div>`
   })()
+
+  const coreStats = [
+    { lbl: t('攻击', 'ATK'), val: fmtNum(g.attack) },
+    { lbl: t('常规', 'Normal'), val: pct(g.normal) },
+    { lbl: t('领主', 'Lord'), val: pct(g.lord) },
+    { lbl: t('遗物', 'Relic'), val: pct(g.relic) },
+    { lbl: t('满血', 'HighHP'), val: pct(g.highHp) },
+    { lbl: t('残血', 'LowHP'), val: pct(g.lowHp) },
+    { lbl: t('暴击', 'Crit'), val: pct(g.crit) },
+    { lbl: t('上限', 'Cap'), val: pct(g.cap) }
+  ]
+  const extraChips = [
+    `${t('生命', 'HP')} +${pct(g.hp)}`,
+    `${t('二连', 'DA')} ${pct(g.double)}`,
+    `${t('三连', 'TA')} ${pct(g.triple)}`,
+    ...(g.echo > 0 ? [`${t('追伤', 'Echo')} +${pct(g.echo)}`] : []),
+    ...(g.trueDamage > 0 ? [`${t('真伤', 'True')} +${Math.round(g.trueDamage)}`] : []),
+    ...(Array.isArray(g.seraphicElements) && g.seraphicElements.length > 0
+      ? [`${t('克制×1.23', 'Bane x1.23')} (${g.seraphicElements.map((e) => elementLabel(e)).join('/')})`]
+      : [])
+  ]
 
   const summonOptsFor = (currentId) => {
     const used = new Set([...(pre.mainSummonIds || []), ...(pre.subSummonIds || [])].filter((s) => s && s !== currentId))
@@ -1043,52 +1140,59 @@ function renderGridTab() {
       }).join('')
   }
 
-  const ownedSummonStarRows = (r.summons || []).length
-    ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border)">
-        <div class="row-between" style="margin-bottom:4px">
-          <span class="muted">${t('召唤升星 (0★→3★)', 'Summon Star Up (0*→3*)')}</span>
-          <span class="muted mono">${t('突破石', 'Tok')}:${p.materials?.summon_stone || 0} · ${t('碎片', 'Scrap')}:${p.materials?.weapon_scrap || 0}</span>
-        </div>
-        <div class="row" style="gap:4px">
-          ${(r.summons || []).map(([sid, star]) => {
-            const needScrap = (star + 1) * 15
-            const canStar = star < 3 && ((p.materials?.summon_stone || 0) >= 1 || (p.materials?.weapon_scrap || 0) >= needScrap)
-            return `<button class="btn btn-xs" data-act="summon-star" data-summon="${esc(sid)}" ${canStar ? '' : 'disabled'}>${esc(summonLabel(sid))} ${star}★${star < 3 ? ' ↑' : ''}</button>`
-          }).join('')}
+  const summonsCardHtml = (r.summons || []).length === 0
+    ? `<div class="card">
+        <div class="card-title"><span>${t('召唤配置 (2主+4副)', 'Summons (2+4)')}</span><span class="muted">0</span></div>
+        <div class="muted">${t('尚未拥有召唤兽，可通过 T1 领主掉落或祈愿获取。', 'No summons owned yet. Obtain from T1 Lords or Queue.')}</div>
+      </div>`
+    : `<div class="card">
+        <div class="card-title"><span>${t('召唤配置 (2主+4副)', 'Summons (2+4)')}</span><span class="muted mono">${r.summons.length} ${t('已拥有', 'owned')}</span></div>
+        ${pre.mainSummonIds.map((sid, i) => `<div class="slot-row"><span class="muted">${t('主召', 'Main')} ${i + 1}</span><select class="inp" data-preset="mainSummon" data-slot="${i}">${summonOptsFor(sid)}</select></div>`).join('')}
+        ${pre.subSummonIds.map((sid, i) => `<div class="slot-row"><span class="muted">${t('副召', 'Sub')} ${i + 1}</span><select class="inp" data-preset="subSummon" data-slot="${i}">${summonOptsFor(sid)}</select></div>`).join('')}
+        <div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border)">
+          <div class="row-between-nowrap" style="margin-bottom:4px">
+            <span class="muted">${t('召唤升星 (0★→3★)', 'Star Up (0*->3*)')}</span>
+            <span class="muted mono">${t('突破石', 'Tok')}:${p.materials?.summon_stone || 0} · ${t('碎片', 'Scrap')}:${p.materials?.weapon_scrap || 0}</span>
+          </div>
+          <div class="row" style="gap:4px">
+            ${(r.summons || []).map(([sid, star]) => {
+              const needScrap = (star + 1) * 15
+              const canStar = star < 3 && ((p.materials?.summon_stone || 0) >= 1 || (p.materials?.weapon_scrap || 0) >= needScrap)
+              const costTip = star >= 3
+                ? t('已满星', 'Max star')
+                : t(`消耗：召唤突破石×1 或 武器碎片×${needScrap}`, `Cost: 1 smn_tok or ${needScrap} scrap`)
+              return `<button class="btn btn-xs" data-act="summon-star" data-summon="${esc(sid)}" title="${esc(costTip)}" ${canStar ? '' : 'disabled'}>${esc(summonLabel(sid))} ${star}★${star < 3 ? ` ↑(${needScrap})` : ''}</button>`
+            }).join('')}
+          </div>
         </div>
       </div>`
-    : ''
 
-  const seraphicTxt = Array.isArray(g.seraphicElements) && g.seraphicElements.length > 0
-    ? `×1.23 (${g.seraphicElements.map((e) => elementLabel(e)).join('/')})`
-    : '-'
-  const sevenFactors = [
-    { lbl: t('常规', 'Normal'), val: pct(g.normal) },
-    { lbl: t('领主', 'Lord'), val: pct(g.lord) },
-    { lbl: t('遗物', 'Relic'), val: pct(g.relic) },
-    { lbl: t('满血', 'HighHP'), val: pct(g.highHp) },
-    { lbl: t('残血', 'LowHP'), val: pct(g.lowHp) },
-    { lbl: t('暴击', 'Crit'), val: pct(g.crit) },
-    { lbl: t('上限', 'Cap'), val: pct(g.cap) },
-    { lbl: t('攻击', 'ATK'), val: fmtNum(g.attack) },
-    { lbl: t('克制突破', 'Bane'), val: seraphicTxt },
-    { lbl: t('真伤', 'TrueDmg'), val: `+${Math.round(g.trueDamage || 0)}` }
-  ]
+  const targetRaidId = state.battle?.activeRaidId || selectedRaidId || 'lord'
+  const targetRaid = byId(catalog?.raids, targetRaidId)
+  const precheckHtml = targetRaid
+    ? (() => {
+        const checks = analyzeSquadForRaid({ ...pre, _mainhandElement: curMainDef?.element || null }, targetRaid, g, catalog, ops)
+        return `<div class="card">
+          <div class="card-title">
+            <span>${t('副本对策预检', 'Raid Precheck')}</span>
+            <span class="muted ellipsis">${esc(labelOf(targetRaid, ops, targetRaid.id))} [${esc(elementLabel(targetRaid.element))}]${targetRaid.hitShield ? ` · ${t('盾', 'S')}${targetRaid.hitShield}` : ''}</span>
+          </div>
+          <div class="precheck-chips">${checks.length ? checks.map((c) => `<span class="precheck-chip tone-${c.tone}">${esc(c.text)}</span>`).join('') : `<span class="muted">${t('无特殊机制要求。', 'No special check.')}</span>`}</div>
+        </div>`
+      })()
+    : ''
 
   return `
     <div class="card">
-      <div class="card-title"><span>${t('6套编成预设', 'Presets (6)')}</span><span class="muted">${t('固定4人', '4-Unit')}</span></div>
+      <div class="card-title"><span>${t('编成预设', 'Presets')}</span><span class="muted">${t('自动组盘', 'Auto-grid')}</span></div>
       <div class="grid-6" style="margin-bottom:6px">${presetBtns}</div>
-      <div class="row">
-        <span class="muted">${t('自动组盘', 'Auto-grid')}:</span>
-        ${autoBtns}
-      </div>
+      <div class="grid-4">${autoBtns}</div>
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span><span class="muted">${t('点技能看详情', 'Click skill for info')} · ${t('满级共享', 'Lv20')}: ${esc(sharedSummaryTxt)}</span></div>
+      <div class="card-title"><span>${t('职业与队友', 'Class & Allies')}</span><span class="muted">${t('Lv20共享', 'Lv20')}: ${esc(sharedSummaryTxt)}</span></div>
       <div class="slot-row"><span class="muted">${t('主角', 'Hero')}</span><select class="inp" data-preset="class">${classOpts}</select></div>
       ${curClassSkillsHtml}
-      ${heroLinkHint ? `<div class="muted" style="margin-bottom:6px;font-size:11px">${heroLinkHint}</div>` : ''}
+      ${heroLinkHint ? `<div class="muted" style="margin-bottom:6px;font-size:10.5px">${heroLinkHint}</div>` : ''}
       ${[0, 1, 2].map((i) => {
         const allyDef = byId(catalog?.allies, pre.allyIds[i])
         const allyLines = allyDef?.kit
@@ -1102,45 +1206,32 @@ function renderGridTab() {
       }).join('')}
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('10槽武器盘', 'Weapon Grid (10)')}</span><span class="muted">${t('点格子换装 · 切职业清空冲突主手', 'Click tile · Clears conflicting main')}</span></div>
-      <div class="wgrid-layout">
-        <div class="wgrid-main-wrap">
-          ${renderWeaponTile('main', t('主手', 'MAIN'), pre.mainhandUid, true)}
-        </div>
-        <div class="wgrid-3x3">
-          ${pre.gridUids.map((uid, i) => renderWeaponTile(String(i), `#${i + 1}`, uid, false)).join('')}
-        </div>
+      <div class="card-title"><span>${t('10槽武器盘', 'Weapon Grid (10)')}</span><span class="muted">${t('点格子换装', 'Click tile to edit')}</span></div>
+      ${renderMainhandBanner()}
+      <div class="wgrid-3x3">
+        ${pre.gridUids.map((uid, i) => renderSubWeaponTile(i, uid)).join('')}
       </div>
       ${pickerHtml}
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('7乘区实时面板', '7-Factor Summary')}</span></div>
+      <div class="card-title"><span>${t('武器盘总览', 'Grid Stats')}</span></div>
       ${(g.synergy && (g.synergy.masteryMatches > 0 || g.synergy.typeBoostMatches > 0))
         ? `<div class="synergy-pill mono">${t('协同生效', 'Synergy')}: ${g.synergy.masteryMatches > 0 ? `${t('精通共鸣', 'Mastery')}×${g.synergy.masteryMatches} ` : ''}${g.synergy.typeBoostMatches > 0 ? `${t('同类强化', 'TypeMatch')} ${g.synergy.typeBoostMatches}/4 ` : ''}· ${t('上限', 'Cap')}+${Math.round((g.synergy.extraCap || 0) * 100)}%</div>`
         : ''}
-      <div class="grid-7">
-        ${sevenFactors.map((f) => `<div class="stat-box"><div class="stat-label">${esc(f.lbl)}</div><div class="stat-val mono">${esc(f.val)}</div></div>`).join('')}
+      <div class="grid-4">
+        ${coreStats.map((f) => `<div class="stat-box"><div class="stat-label">${esc(f.lbl)}</div><div class="stat-val mono">${esc(f.val)}</div></div>`).join('')}
+      </div>
+      <div class="stat-extra-row mono">
+        ${extraChips.map((txt) => `<span class="stat-chip">${esc(txt)}</span>`).join('')}
       </div>
     </div>
-    ${(() => {
-      const targetRaidId = state.battle?.activeRaidId || selectedRaidId || 'lord'
-      const targetRaid = byId(catalog?.raids, targetRaidId)
-      if (!targetRaid) return ''
-      const checks = analyzeSquadForRaid({ ...pre, _mainhandElement: curMainDef?.element || null }, targetRaid, g, catalog, ops)
-      return `<div class="card">
-        <div class="card-title">
-          <span>${t('Boss 预警预检', 'Boss Omen Precheck')}</span>
-          <span class="muted ellipsis">${esc(labelOf(targetRaid, ops, targetRaid.id))} [${esc(elementLabel(targetRaid.element))}]${targetRaid.hitShield ? ` · ${t('计数盾', 'HitShd')}${targetRaid.hitShield}` : ''}</span>
-        </div>
-        <div class="precheck-chips">${checks.length ? checks.map((c) => `<span class="precheck-chip tone-${c.tone}">${esc(c.text)}</span>`).join('') : `<span class="muted">${t('无特殊机制要求。', 'No special check.')}</span>`}</div>
-      </div>`
-    })()}
-    <div class="card">
-      <div class="card-title"><span>${t('召唤配置', 'Summons (2+4)')}</span><span class="muted">${t('全部自有', 'Owned only')}</span></div>
-      ${pre.mainSummonIds.map((sid, i) => `<div class="slot-row"><span class="muted">${t('主召', 'Main')} ${i + 1}</span><select class="inp" data-preset="mainSummon" data-slot="${i}">${summonOptsFor(sid)}</select></div>`).join('')}
-      ${pre.subSummonIds.map((sid, i) => `<div class="slot-row"><span class="muted">${t('副召', 'Sub')} ${i + 1}</span><select class="inp" data-preset="subSummon" data-slot="${i}">${summonOptsFor(sid)}</select></div>`).join('')}
-      ${ownedSummonStarRows}
-    </div>`
+    ${precheckHtml}
+    ${summonsCardHtml}`
+}
+
+function renderCostSpan(label, have, need) {
+  const ok = have >= need
+  return `<span class="${ok ? 'cost-ok' : 'cost-lack'}">${esc(label)} ${have}/${need}</span>`
 }
 
 function renderForgeTab() {
@@ -1173,38 +1264,40 @@ function renderForgeTab() {
         (p.gold || 0) >= nextUncap.gold &&
         uncapMatEntries.every(([m, q]) => (p.materials?.[m] || 0) >= q)
       )
-      const uncapTxt = nextUncap
-        ? `${t('突破', 'Uncap')}: ${nextUncap.gold}G · ${uncapMatEntries.map(([m, q]) => `${matLabel(m, ops)} ${p.materials?.[m] || 0}/${q}`).join(' · ')}`
-        : t('突破已满 (4★)', 'Max Uncap (4*)')
+      const uncapHtml = nextUncap
+        ? `${renderCostSpan(t('金币', 'G'), p.gold || 0, nextUncap.gold)} · ${uncapMatEntries.map(([m, q]) => renderCostSpan(matLabel(m, ops), p.materials?.[m] || 0, q)).join(' · ')}`
+        : `<span class="muted">${t('突破已满 (4★)', 'Max Uncap (4*)')}</span>`
 
       const nextAwake = awake < 8 ? awake + 1 : null
       const awakeGold = nextAwake ? nextAwake * 180 : 0
       const fragNeed = nextAwake ? nextAwake * 2 : 0
+      const fragHave = p.materials?.awakening_fragment || 0
+      const stoneHave = p.materials?.awakening_stone || 0
       const canAwake = Boolean(
         nextAwake &&
         (p.gold || 0) >= awakeGold &&
-        ((p.materials?.awakening_fragment || 0) >= fragNeed || (p.materials?.awakening_stone || 0) >= 1)
+        (fragHave >= fragNeed || stoneHave >= 1)
       )
-      const awakeTxt = nextAwake
-        ? `${t('觉醒', 'Tune')}: ${awakeGold}G · ${matLabel('awakening_fragment', ops)} ${p.materials?.awakening_fragment || 0}/${fragNeed} (${t('或觉醒石×1', 'or stone x1')})`
-        : t('觉醒已满 (Lv.8)', 'Max Tuned (Lv.8)')
+      const awakeHtml = nextAwake
+        ? `${renderCostSpan(t('金币', 'G'), p.gold || 0, awakeGold)} · ${fragHave >= fragNeed || stoneHave === 0 ? renderCostSpan(matLabel('awakening_fragment', ops), fragHave, fragNeed) : renderCostSpan(matLabel('awakening_stone', ops), stoneHave, 1)}${stoneHave > 0 && fragHave < fragNeed ? ` <span class="muted">(${t('可用觉醒石', 'via stone')})</span>` : ''}`
+        : `<span class="muted">${t('觉醒已满 (Lv.8)', 'Max Tuned (Lv.8)')}</span>`
 
       const pasTxt = def.kit
-        ? `${ops ? def.kit.passives[0].ops : def.kit.passives[0].zh} · ${ops ? def.kit.passives[1].ops : def.kit.passives[1].zh}`
+        ? `${ops ? def.kit.passives[0].ops : def.kit.passives[0].zh}；${ops ? def.kit.passives[1].ops : def.kit.passives[1].zh}`
         : ''
       return `
         <div class="craft-row">
-          <div class="row-between">
-            <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(def.legendary ? 'LEG' : rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(def.element))}·${esc(weaponKindLabel(def.weaponKind))}] ${esc(labelOf(def, ops, aid))}</strong></span></span>
+          <div class="row-between-nowrap">
+            <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(def.legendary ? 'LEG' : rar.toUpperCase())}</span><strong class="ellipsis">[${esc(elementLabel(def.element))}·${esc(weaponKindLabel(def.weaponKind))}] ${esc(labelOf(def, ops, aid))}</strong></span>
             <span class="mono nowrap">Lv.${lv}/${cap} · ${uncap}★ · ${t('觉', 'T')}${awake}/8</span>
           </div>
-          ${pasTxt ? `<div class="muted ellipsis" title="${esc(pasTxt)}">${esc(pasTxt)}</div>` : ''}
-          <div class="row-between">
-            <span class="muted mono ellipsis">${esc(uncapTxt)}</span>
+          ${pasTxt ? `<div class="passive-row">${esc(pasTxt)}</div>` : ''}
+          <div class="row-between-nowrap">
+            <span class="mono" style="font-size:10.5px">${uncapHtml}</span>
             <button class="btn btn-xs ${canUncap ? 'btn-primary' : ''}" data-act="ally-uncap" data-ally="${esc(aid)}" ${canUncap ? '' : 'disabled'}>${uncap >= 4 ? t('满星', 'Max') : t('突破', 'Uncap')}</button>
           </div>
-          <div class="row-between">
-            <span class="muted mono ellipsis">${esc(awakeTxt)}</span>
+          <div class="row-between-nowrap">
+            <span class="mono" style="font-size:10.5px">${awakeHtml}</span>
             <button class="btn btn-xs ${canAwake ? 'btn-primary' : ''}" data-act="ally-awake" data-ally="${esc(aid)}" ${canAwake ? '' : 'disabled'}>${awake >= 8 ? t('满觉', 'Max') : t('觉醒', 'Tune')}</button>
           </div>
         </div>`
@@ -1212,10 +1305,10 @@ function renderForgeTab() {
     mainContent = `
       <div class="card">
         <div class="card-title">
-          <span>${t('伙伴养成 (升级/突破/觉醒)', 'Ally Growth (Lv/Uncap/Tune)')}</span>
-          <span class="muted mono">${t('金币', 'G')}:${p.gold} · ${t('碎屑', 'Frag')}:${p.materials?.awakening_fragment || 0}</span>
+          <span>${t('伙伴养成', 'Ally Growth')}</span>
+          <span class="muted mono">${t('金', 'G')}:${fmtNum(p.gold)} · ${t('碎屑', 'Frag')}:${p.materials?.awakening_fragment || 0} · ${t('觉醒石', 'Stone')}:${p.materials?.awakening_stone || 0}</span>
         </div>
-        <div class="muted" style="margin-bottom:6px">${t('出战队友随通关自动升级；突破提升等级上限(40→80)与基础属性，觉醒进一步强化攻防。', 'Active allies gain XP on clears; Uncap raises Lv cap (40->80) and stats; Tune further boosts stats.')}</div>
+        <div class="muted" style="margin-bottom:6px">${t('出战队友随通关自动升级；突破提上限(40→80)，觉醒优先消耗碎屑(不足时可用觉醒石×1)。', 'Active allies gain XP on clears; Uncap raises Lv cap (40->80); Tune uses fragments or 1 stone.')}</div>
         <div class="craft-list">${rows}</div>
       </div>`
   } else if (forgeSubTab === 'legendary') {
@@ -1231,19 +1324,21 @@ function renderForgeTab() {
       const enoughGold = nextCost ? (p.gold || 0) >= nextCost.gold : false
       const enoughMats = nextCost ? matEntries.every(([m, qty]) => (p.materials?.[m] || 0) >= qty) : false
       const canAdvance = !stageLocked && !done && enoughGold && enoughMats
-      const costTxt = nextCost
-        ? `${t('金币', 'Gold')} ${p.gold || 0}/${nextCost.gold} · ${matEntries.map(([m, qty]) => `${matLabel(m, ops)} ${p.materials?.[m] || 0}/${qty}`).join(' · ')}`
-        : t('已入队并收录图鉴', 'Unlocked and cataloged')
+      const costHtml = nextCost
+        ? `${renderCostSpan(t('金币', 'G'), p.gold || 0, nextCost.gold)} · ${matEntries.map(([m, qty]) => renderCostSpan(matLabel(m, ops), p.materials?.[m] || 0, qty)).join(' · ')}`
+        : `<span class="cost-ok">${t('已入队并收录图鉴', 'Unlocked and cataloged')}</span>`
+      const kitTxt = a.kit ? `${ops ? a.kit.ougiBonus.ops : a.kit.ougiBonus.zh}` : ''
       return `
         <div class="craft-row">
-          <div class="row-between">
+          <div class="row-between-nowrap">
             <span class="ellipsis"><strong>[${esc(elementLabel(a.element))}·${esc(weaponKindLabel(a.weaponKind))}] ${esc(labelOf(a, ops, a.id))}</strong>${a.chargeMax === 200 ? ' <span class="badge badge-warn mono">200%</span>' : ''}</span>
             <span class="mono nowrap">${step}/5</span>
           </div>
           <div class="bar"><div class="bar-fill ${done ? 'bar-hp' : ''}" style="width:${pctDone}%"></div></div>
-          <div class="row-between">
-            <span class="muted mono ellipsis">${esc(costTxt)}</span>
-            <button class="btn btn-sm ${canAdvance ? 'btn-primary' : ''}" data-act="legendary-advance" data-ally="${esc(a.id)}" ${canAdvance ? '' : 'disabled'}>${done ? t('已完成', 'Done') : stageLocked ? 'S5' : t('推进阶段', 'Advance')}</button>
+          ${kitTxt ? `<div class="passive-row">${esc(kitTxt)}</div>` : ''}
+          <div class="row-between-nowrap">
+            <span class="mono" style="font-size:10.5px">${costHtml}</span>
+            <button class="btn btn-xs ${canAdvance ? 'btn-primary' : ''}" data-act="legendary-advance" data-ally="${esc(a.id)}" ${canAdvance ? '' : 'disabled'}>${done ? t('已完成', 'Done') : stageLocked ? 'S5' : t('推进', 'Advance')}</button>
           </div>
         </div>`
     }).join('')
@@ -1251,9 +1346,9 @@ function renderForgeTab() {
       <div class="card">
         <div class="card-title">
           <span>${t('传奇伙伴制作 (5阶)', 'Elite Crafting (5 Steps)')}</span>
-          <span class="muted mono">${stageLocked ? t('S5 开放', 'Unlocks S5') : `${t('金币', 'Gold')}:${p.gold}`}</span>
+          <span class="muted mono">${stageLocked ? t('S5 开放', 'Unlocks S5') : `${t('金币', 'G')}:${fmtNum(p.gold)}`}</span>
         </div>
-        ${stageLocked ? `<div class="stat-summary">${t('达成阶段 S5 后开放 6 位传奇伙伴长线制作（不进抽卡池）。', 'Reach Stage S5 to unlock 6 long-term elite companions (not in queue).')}</div>` : ''}
+        ${stageLocked ? `<div class="stat-summary">${t('达成阶段 S5 后开放 6 位传奇伙伴制作（不进祈愿池）。', 'Reach Stage S5 to unlock 6 elite companions (not in queue).')}</div>` : ''}
         <div class="craft-list">${rows}</div>
       </div>`
   } else if (forgeSubTab === 'craft') {
@@ -1268,21 +1363,22 @@ function renderForgeTab() {
       const matEntries = Object.entries(rec.materials || {})
       const enoughMats = matEntries.every(([m, qty]) => (p.materials?.[m] || 0) >= qty)
       const canCraft = !locked && !invFull && enoughGold && enoughMats
-      const matTxt = matEntries
-        .map(([m, qty]) => `${matLabel(m, ops)} ${p.materials?.[m] || 0}/${qty}`)
-        .join(' · ')
+      const costHtml = [
+        renderCostSpan(t('金币', 'G'), p.gold || 0, rec.gold),
+        ...matEntries.map(([m, qty]) => renderCostSpan(matLabel(m, ops), p.materials?.[m] || 0, qty))
+      ].join(' · ')
       const statTxt = formatWeaponStats(w.stats, ops)
       const rar = (w.rarity || 'r').toLowerCase()
       return `
         <div class="craft-row">
-          <div class="row-between">
-            <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(w.element))}·${esc(weaponSeriesLabel(w.series))}] ${esc(labelOf(w, ops, w.id))}</strong></span></span>
+          <div class="row-between-nowrap">
+            <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><strong class="ellipsis">[${esc(elementLabel(w.element))}·${esc(weaponKindLabel(w.kind))}] ${esc(labelOf(w, ops, w.id))}</strong></span>
             <span class="mono muted nowrap">S${rec.stage} · ${t('攻', 'ATK')}${w.attack}</span>
           </div>
-          <div class="muted ellipsis">${esc(statTxt)}</div>
-          <div class="row-between">
-            <span class="muted mono ellipsis">${t('金币', 'Gold')} ${p.gold || 0}/${rec.gold}${matTxt ? ` · ${esc(matTxt)}` : ''}</span>
-            <button class="btn btn-sm ${canCraft ? 'btn-primary' : ''}" data-act="forge-craft" data-weapon="${esc(w.id)}" ${canCraft ? '' : 'disabled'}>${locked ? `S${rec.stage}` : t('打造', 'Craft')}</button>
+          <div class="muted ellipsis">${esc(weaponSeriesLabel(w.series))} · ${esc(statTxt)}</div>
+          <div class="row-between-nowrap">
+            <span class="mono" style="font-size:10.5px">${costHtml}</span>
+            <button class="btn btn-xs ${canCraft ? 'btn-primary' : ''}" data-act="forge-craft" data-weapon="${esc(w.id)}" ${canCraft ? '' : 'disabled'}>${locked ? `S${rec.stage}` : t('打造', 'Craft')}</button>
           </div>
         </div>`
     }).join('')
@@ -1290,7 +1386,7 @@ function renderForgeTab() {
       <div class="card">
         <div class="card-title">
           <span>${t('打造配方', 'Craft Recipes')} (${craftables.length})</span>
-          <span class="mono muted">${weapons.length}/300 · ${t('金币', 'Gold')}:${p.gold}</span>
+          <span class="mono muted">${weapons.length}/300 · ${t('金', 'G')}:${fmtNum(p.gold)}</span>
         </div>
         <div class="craft-list">${rows || `<div class="muted">${t('暂无配方。', 'No recipes.')}</div>`}</div>
       </div>`
@@ -1322,10 +1418,10 @@ function renderForgeTab() {
           const rar = (def?.rarity || 'r').toLowerCase()
           const badge = grp.isEq ? ` [${t('装', 'EQ')}]` : grp.count > 1 ? ` ×${grp.count}` : ''
           const tag = def ? `[${elementLabel(def.element)}·${weaponSeriesLabel(def.series)}] ` : ''
-          const awakeTxt = awakeType ? ` ${awakeType}:${awakeLv}` : ''
+          const awakeTxt = awakeType ? ` ${awakePathLabel(awakeType, ops)}${awakeLv}` : ''
           return `<button class="weapon-btn ${isSel ? 'selected' : ''}" data-act="select-weapon" data-uid="${esc(uid)}">
             <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="ellipsis">${esc(tag + weaponLabel(defId))}${esc(badge)}</span></span>
-            <span class="mono muted nowrap">${star}★ SLv${slv}${esc(awakeTxt)}</span>
+            <span class="mono muted nowrap">${star}★ Lv${slv}${esc(awakeTxt)}</span>
           </button>`
         }).join('')
       : `<div class="muted" style="padding:6px">${t('筛选结果为空。', 'No matching assets.')}</div>`
@@ -1334,46 +1430,82 @@ function renderForgeTab() {
       ? (() => {
           const [uid, , star, slv, awakeType, awakeLv, gem2, gem3] = sel
           const dupes = weapons.filter((w) => w[1] === sel[1] && w[0] !== uid && !eq.has(w[0]))
+          const validStarValues = ['weapon_scrap', 'weapon_stone', ...(dupes.length > 0 ? [dupes[0][0]] : [])]
+          if (!validStarValues.includes(selectedStarMat)) {
+            selectedStarMat = 'weapon_scrap'
+          }
+          const scrapHave = p.materials.weapon_scrap || 0
+          const stoneHave = p.materials.weapon_stone || 0
+          const awakeStoneHave = p.materials.awakening_stone || 0
+          const gemCoreHave = p.materials.gem_core || 0
+
+          const starScrapNeed = (star + 1) * 10
+          const starAffordable = star < 5 && (
+            selectedStarMat === 'weapon_stone'
+              ? stoneHave >= 1
+              : selectedStarMat === 'weapon_scrap'
+                ? scrapHave >= starScrapNeed
+                : dupes.some((d) => d[0] === selectedStarMat)
+          )
           const starOpts = [
-            `<option value="weapon_scrap" ${selectedStarMat === 'weapon_scrap' ? 'selected' : ''}>${esc(matLabel('weapon_scrap', ops))} (${p.materials.weapon_scrap || 0})</option>`,
-            `<option value="weapon_stone" ${selectedStarMat === 'weapon_stone' ? 'selected' : ''}>${esc(matLabel('weapon_stone', ops))} (${p.materials.weapon_stone || 0})</option>`,
+            `<option value="weapon_scrap" ${selectedStarMat === 'weapon_scrap' ? 'selected' : ''}>${esc(matLabel('weapon_scrap', ops))} (${scrapHave}/${starScrapNeed})</option>`,
+            `<option value="weapon_stone" ${selectedStarMat === 'weapon_stone' ? 'selected' : ''}>${esc(matLabel('weapon_stone', ops))} (${stoneHave}/1)</option>`,
             ...(dupes.length > 0
-              ? [`<option value="${esc(dupes[0][0])}" ${dupes.some((d) => d[0] === selectedStarMat) ? 'selected' : ''}>${t('同名武器', 'Dupe')} (×${dupes.length})</option>`]
+              ? [`<option value="${esc(dupes[0][0])}" ${selectedStarMat === dupes[0][0] ? 'selected' : ''}>${t('同名武器', 'Dupe')} (×${dupes.length})</option>`]
               : [])
           ].join('')
+
+          const skillAffordable = slv < 20 && scrapHave >= slv
+          const awakeNeed = awakeLv + 1
+          const awakeAffordable = awakeLv < 10 && awakeStoneHave >= awakeNeed
           const awakeBtns = AWAKE_PATHS.map((ap) => {
-            const disabled = awakeLv >= 10 || (awakeType && awakeType !== ap.id)
-            return `<button class="btn btn-sm" data-act="forge-awake" data-path="${ap.id}" ${disabled ? 'disabled' : ''}>${t('觉醒', 'Tune')}: ${esc(ops ? ap.ops : ap.zh)}</button>`
+            const disabled = !awakeAffordable || Boolean(awakeType && awakeType !== ap.id)
+            return `<button class="btn btn-xs ${!disabled && awakeType === ap.id ? 'btn-primary' : ''}" data-act="forge-awake" data-path="${ap.id}" ${disabled ? 'disabled' : ''}>${esc(ops ? ap.ops : ap.zh)}</button>`
           }).join('')
+
+          const salvageScrap = 1 + star + Math.floor((slv - 1) / 3)
+          const salvageGold = 20 + star * 15
+          const isEqSel = eq.has(uid)
+
           const gemHtml = isUltimate
-            ? `<div class="row" style="margin-top:6px">
-                <select class="inp" data-sel="gem2">
+            ? `<div class="forge-action-row">
+                <span class="muted">${t('终末词条', 'Modules')} <span class="mono">(${renderCostSpan(matLabel('gem_core', ops), gemCoreHave, 1)})</span></span>
+              </div>
+              <div class="row" style="margin-top:4px">
+                <select class="inp grow" data-sel="gem2">
                   ${GEM2_OPTIONS.map((g) => `<option value="${g.id}" ${g.id === selectedGem2 ? 'selected' : ''}>${esc(ops ? g.ops : g.zh)}</option>`).join('')}
                 </select>
-                <button class="btn btn-sm" data-act="forge-gem2">${t('镶嵌槽2', 'Set Slot 2')}${gem2 ? ` (${gem2})` : ''}</button>
-                <button class="btn btn-sm" data-act="forge-gem3">${t('镶嵌槽3(上限)', 'Set Slot 3 (Cap)')}${gem3 ? ` (${gem3})` : ''}</button>
+                <button class="btn btn-xs" data-act="forge-gem2" ${gemCoreHave < 1 ? 'disabled' : ''}>${t('槽2', 'Slot 2')}${gem2 ? `:${esc(gemLabel(gem2, ops))}` : ''}</button>
+                <button class="btn btn-xs" data-act="forge-gem3" ${gemCoreHave < 1 ? 'disabled' : ''}>${t('槽3(上限)', 'Slot 3')}${gem3 ? ' ✓' : ''}</button>
               </div>`
-            : `<div class="muted" style="margin-top:6px">${t('仅终末系列可镶嵌槽2/槽3词条。', 'Only ultimate series supports slot 2/3 modules.')}</div>`
+            : ''
+
           const statSummary = formatWeaponStats(selDef.stats, ops)
           const selRar = (selDef.rarity || 'r').toLowerCase()
           return `
             <div class="card">
               <div class="card-title">
-                <span class="weapon-btn-main"><span class="rar-tag rar-${esc(selRar)} mono">${esc(selRar.toUpperCase())}</span><span class="ellipsis">[${esc(elementLabel(selDef.element))}·${esc(weaponSeriesLabel(selDef.series))}] ${esc(labelOf(selDef, ops, selDef.id))}</span></span>
-                <span class="mono nowrap">${star}★ · SLv${slv}/20</span>
+                <span class="weapon-btn-main"><span class="rar-tag rar-${esc(selRar)} mono">${esc(selRar.toUpperCase())}</span><span class="ellipsis">[${esc(elementLabel(selDef.element))}·${esc(weaponKindLabel(selDef.kind))}] ${esc(labelOf(selDef, ops, selDef.id))}</span></span>
+                <span class="mono nowrap">${star}★ · Lv${slv}/20</span>
               </div>
-              <div class="stat-summary">${esc(statSummary)}</div>
-              <div class="muted" style="margin-bottom:6px">${t('攻击', 'ATK')} ${selDef.attack} · ${t('觉醒', 'Tune')} ${awakeType || '-'} Lv.${awakeLv}/10 · ${t('词条核心', 'Mod core')}: ${p.materials.gem_core || 0}</div>
-              <div class="row" style="margin-bottom:6px">
+              <div class="stat-summary">${esc(weaponSeriesLabel(selDef.series))} · ${t('攻', 'ATK')}${selDef.attack} · ${esc(statSummary)}</div>
+              <div class="forge-action-row">
                 <select class="inp grow" data-sel="star-mat">${starOpts}</select>
-                <button class="btn btn-sm btn-primary" data-act="forge-star" ${star >= 5 ? 'disabled' : ''}>${t('升星突破', 'Star Up')}</button>
-                <button class="btn btn-sm" data-act="forge-skill" ${slv >= 20 ? 'disabled' : ''}>${t('升技能', 'Skill Up')}</button>
+                <button class="btn btn-xs ${starAffordable ? 'btn-primary' : ''}" data-act="forge-star" ${starAffordable ? '' : 'disabled'}>${star >= 5 ? t('已满星', 'Max') : t('升星突破', 'Star Up')}</button>
               </div>
-              <div class="row">
-                ${awakeBtns}
-                <button class="btn btn-sm btn-danger" data-act="forge-salvage" ${eq.has(uid) ? 'disabled' : ''}>${t('分解', 'Salvage')}</button>
+              <div class="forge-action-row">
+                <span class="mono" style="font-size:10.5px">${slv >= 20 ? `<span class="muted">${t('技能等级已满', 'Max SLv')}</span>` : `${t('升技能', 'Skill')}: ${renderCostSpan(matLabel('weapon_scrap', ops), scrapHave, slv)}`}</span>
+                <button class="btn btn-xs ${skillAffordable ? 'btn-primary' : ''}" data-act="forge-skill" ${skillAffordable ? '' : 'disabled'}>${slv >= 20 ? t('已满级', 'Max') : `${t('升技能', 'Skill')} Lv${slv + 1}`}</button>
+              </div>
+              <div class="forge-action-row">
+                <span class="mono" style="font-size:10.5px">${t('觉醒', 'Tune')}${awakeType ? `(${esc(awakePathLabel(awakeType, ops))})` : ''} ${awakeLv}/10 · ${awakeLv >= 10 ? t('已满', 'Max') : renderCostSpan(matLabel('awakening_stone', ops), awakeStoneHave, awakeNeed)}</span>
+                <span class="row-nowrap" style="gap:3px">${awakeBtns}</span>
               </div>
               ${gemHtml}
+              <div class="forge-action-row">
+                <span class="muted mono">${isEqSel ? t('已装备于编成中，不可分解', 'Equipped in preset') : `${t('分解可得', 'Yield')}: +${salvageScrap}${t('碎片', ' scrap')} +${salvageGold}G`}</span>
+                <button class="btn btn-xs btn-danger" data-act="forge-salvage" ${isEqSel ? 'disabled' : ''}>${t('分解', 'Salvage')}</button>
+              </div>
             </div>`
         })()
       : ''
@@ -1390,8 +1522,8 @@ function renderForgeTab() {
         </div>
         <div class="weapon-scroll">${weaponListHtml}</div>
         <div class="row" style="margin-top:6px">
-          <button class="btn btn-sm" data-act="forge-salvage-all" data-rarity="r">${t('一键分解未养成 R', 'Salvage Unused R')}</button>
-          <button class="btn btn-sm" data-act="forge-salvage-all" data-rarity="sr">${t('一键分解未养成 SR-', 'Salvage Unused SR-')}</button>
+          <button class="btn btn-xs" data-act="forge-salvage-all" data-rarity="r">${t('一键分解未养成 R', 'Salvage Unused R')}</button>
+          <button class="btn btn-xs" data-act="forge-salvage-all" data-rarity="sr">${t('一键分解未养成 SR-', 'Salvage Unused SR-')}</button>
         </div>
       </div>
       ${detailHtml}`
@@ -1401,15 +1533,15 @@ function renderForgeTab() {
   const farmHtml = (p.farm || []).map((plot, i) => {
     const def = byId(crops, plot.cropId)
     const pctDone = def ? Math.min(100, Math.round((plot.progressMs / Math.max(1, def.durationMs)) * 100)) : 0
-    const opts = crops.map((c) => `<option value="${esc(c.id)}" ${c.id === plot.cropId ? 'selected' : ''}>${esc(labelOf(c, ops, c.id))}</option>`).join('')
+    const opts = crops.map((c) => `<option value="${esc(c.id)}" ${c.id === plot.cropId ? 'selected' : ''}>${esc(labelOf(c, ops, c.id))} (${esc(formatCropYield(c, ops))})</option>`).join('')
     return `
       <div class="stat-box">
-        <div class="row-between" style="margin-bottom:3px">
+        <div class="row-between-nowrap" style="margin-bottom:3px">
           <span class="stat-label">${t('地块', 'Plot')} ${i + 1}</span>
           <span class="mono muted" data-farm-pct="${i}">${pctDone}%</span>
         </div>
         <div class="bar" style="margin-bottom:4px"><div class="bar-fill bar-hp" data-farm-bar="${i}" style="width:${pctDone}%"></div></div>
-        <select class="inp" style="width:100%" data-farm="${i}">${opts}</select>
+        <select class="inp" style="width:100%;font-size:11px;padding:2px 4px" data-farm="${i}">${opts}</select>
       </div>`
   }).join('')
 
@@ -1418,7 +1550,7 @@ function renderForgeTab() {
     ${mainContent}
     <div class="card">
       <div class="card-title">
-        <span>${t('后台补给园 (4格)', 'Supply Garden (4)')}</span>
+        <span>${t('后台补给园 (自动收获)', 'Supply Garden (Auto)')}</span>
         <span class="muted mono" data-farm-stock>${t('绿药', 'G')}:${p.potionPool.green} · ${t('蓝药', 'B')}:${p.potionPool.blue}</span>
       </div>
       <div class="grid-2">${farmHtml}</div>
@@ -1459,8 +1591,8 @@ function renderGachaTab() {
     const canBuy = have >= item.cost
     return `<tr>
       <td>${esc(labelOf(item, ops, item.id))}</td>
-      <td class="mono">${item.cost} ${esc(currencyLabel(item.currency, ops))}</td>
-      <td style="text-align:right"><button class="btn btn-sm" data-act="shop-buy" data-id="${esc(item.id)}" ${canBuy ? '' : 'disabled'}>${t('兑换', 'Buy')}</button></td>
+      <td class="mono nowrap ${canBuy ? 'cost-ok' : 'muted'}">${item.cost} ${esc(currencyLabel(item.currency, ops))}</td>
+      <td style="text-align:right"><button class="btn btn-xs ${canBuy ? 'btn-primary' : ''}" data-act="shop-buy" data-id="${esc(item.id)}" ${canBuy ? '' : 'disabled'}>${t('兑换', 'Buy')}</button></td>
     </tr>`
   }).join('')
 
@@ -1470,27 +1602,33 @@ function renderGachaTab() {
         <span>${t('祈愿补给', 'Queue Pulls')}</span>
         <span class="badge badge-warn mono">${p.focusChests} ${t('宝箱', 'Crates')}</span>
       </div>
-      <div class="stat-label">${t('双倍概率充能', '2x Rate Charge')}: <span class="mono">${p.doubleRateCharge}/180 ${t('分钟', 'min')}</span> ${dblActive ? `· <strong>${t('剩余', 'Left')} ${p.doubleRatePullsLeft} ${t('抽(6%)', 'pulls(6%)')}</strong>` : ''}</div>
+      <div class="muted" style="margin-bottom:6px">${dblActive ? t(`当前双倍概率激活：SSR 6%（剩余 ${p.doubleRatePullsLeft} 抽）`, `2x Rate active: SSR 6% (${p.doubleRatePullsLeft} pulls left)`) : t('基础概率 SSR 3% · SR 15%（专注满 180 分钟解锁 10 抽 6% 双倍）', 'Base rate SSR 3% · SR 15% (180m focus unlocks 10x 6% pulls)')}</div>
+      <div class="stat-label">${t('双倍概率充能', '2x Rate Charge')}: <span class="mono">${p.doubleRateCharge}/180 ${t('分钟', 'min')}</span></div>
       <div class="bar" style="margin:3px 0 8px"><div class="bar-fill ${dblActive ? 'bar-hp' : 'bar-charge'}" style="width:${dblActive ? 100 : dblPct}%"></div></div>
-      <div class="stat-label">${t('永久200抽自选', '200-Pull Pick')}: <span class="mono">${p.pityPickCount}/200</span></div>
+      <div class="stat-label">${t('200抽自选进度', '200-Pull Pick')}: <span class="mono">${p.pityPickCount}/200</span></div>
       <div class="bar" style="margin:3px 0 8px"><div class="bar-fill" style="width:${pityPct}%"></div></div>
-      <div class="row">
-        <button class="btn btn-primary" data-act="gacha-pull" data-count="1" ${p.focusChests < 1 ? 'disabled' : ''}>${t('单抽 (1匣)', 'Pull 1')}</button>
-        <button class="btn btn-primary" data-act="gacha-pull" data-count="10" ${p.focusChests < 10 ? 'disabled' : ''}>${t('十连抽 (10匣·保底SR+)', 'Pull 10 (SR+)')}</button>
+      <div class="grid-2">
+        <button class="btn btn-sm btn-primary" data-act="gacha-pull" data-count="1" ${p.focusChests < 1 ? 'disabled' : ''}>${t('单抽 (1匣)', 'Pull 1')}</button>
+        <button class="btn btn-sm btn-primary" data-act="gacha-pull" data-count="10" ${p.focusChests < 10 ? 'disabled' : ''}>${t('十连 (10匣·保SR+)', 'Pull 10 (SR+)')}</button>
       </div>
-      ${lastPullText ? `<div class="omen-box" style="margin-top:6px">${esc(lastPullText)}</div>` : ''}
+      ${lastPullText ? `<div class="omen-box">${esc(lastPullText)}</div>` : ''}
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('自选兑换', 'Direct Pick')}</span><span class="muted mono">${p.pityPickCount}/200</span></div>
-      <div class="row">
+      <div class="card-title"><span>${t('自选兑换 (200抽)', 'Direct Pick (200)')}</span><span class="muted mono">${p.pityPickCount}/200</span></div>
+      <div class="row-nowrap">
         <select class="inp grow" data-sel="pick">${pickOpts}</select>
-        <button class="btn" data-act="gacha-pick" ${p.pityPickCount < 200 || !selectedPickId ? 'disabled' : ''}>${t('兑换', 'Claim')}</button>
+        <button class="btn btn-sm ${p.pityPickCount >= 200 && selectedPickId ? 'btn-primary' : ''}" data-act="gacha-pick" ${p.pityPickCount < 200 || !selectedPickId ? 'disabled' : ''}>${t('兑换', 'Claim')}</button>
       </div>
     </div>
     <div class="card">
       <div class="card-title">
         <span>${t('徽章与星尘商店', 'Token & Dust Shop')}</span>
-        <span class="muted mono">${t('铜', 'B')}:${p.medals.bronze} ${t('银', 'S')}:${p.medals.silver} ${t('金', 'G')}:${p.medals.gold} · ${t('星尘', 'Dust')}:${p.stardust || 0}</span>
+      </div>
+      <div class="currency-bar mono">
+        <span class="stat-chip">${t('铜', 'B')}: ${p.medals.bronze}</span>
+        <span class="stat-chip">${t('银', 'S')}: ${p.medals.silver}</span>
+        <span class="stat-chip">${t('金', 'G')}: ${p.medals.gold}</span>
+        <span class="stat-chip">${t('星尘', 'Dust')}: ${fmtNum(p.stardust || 0)}</span>
       </div>
       <table class="compact-table">
         <thead><tr><th>${t('物品', 'Item')}</th><th>${t('价格', 'Cost')}</th><th></th></tr></thead>
@@ -1505,6 +1643,7 @@ function renderVaultTab() {
   const h = state.history
   const ops = opsMode()
   const raids = catalog?.raids || []
+  const auraPct = Math.round((state.aura || 0) * 100)
   const matEntries = Object.entries(p.materials || {}).filter(([, v]) => v > 0)
   const matRows = matEntries.length
     ? matEntries.map(([k, v]) => {
@@ -1515,8 +1654,8 @@ function renderVaultTab() {
           : k === 'awakening_fragment'
             ? t('后台补给园 / 星尘商店', 'Garden / Dust shop')
             : k === 'weapon_scrap'
-              ? t('武器分解 / 宝箱怪', 'Salvage / Bonus node')
-              : t('商店 / 活动', 'Shop')
+              ? t('武器分解 / 商店', 'Salvage / Shop')
+              : t('商店兑换', 'Shop')
         const goBtn = firstUnlocked
           ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>`
           : ''
@@ -1526,15 +1665,15 @@ function renderVaultTab() {
           <td style="text-align:right">${goBtn}</td>
         </tr>`
       }).join('')
-    : `<tr><td colspan="3" class="muted">${t('暂无材料。', 'No materials yet.')}</td></tr>`
+    : `<tr><td colspan="3" class="muted">${t('暂无材料，通关副本后将在此显示。', 'No materials yet.')}</td></tr>`
 
   const salvageBtns = SALVAGE_TIERS.map((tier) =>
-    `<button class="btn btn-sm ${p.settings.autoSalvageTier === tier.id ? 'btn-active' : ''}" data-act="set-salvage" data-tier="${tier.id}">${esc(ops ? tier.ops : tier.zh)}</button>`
+    `<button class="btn btn-xs ${p.settings.autoSalvageTier === tier.id ? 'btn-active' : ''}" data-act="set-salvage" data-tier="${tier.id}">${esc(ops ? tier.ops : tier.zh)}</button>`
   ).join('')
 
   const wts = state.activeWorktrees || []
   const wtHtml = wts.length
-    ? wts.map((w) => `<div class="row-between"><span class="mono">${esc(w.name)}</span><span class="muted mono">${w.focusMin}m</span></div>`).join('')
+    ? wts.map((w) => `<div class="row-between-nowrap"><span class="mono ellipsis">${esc(w.name)}</span><span class="muted mono nowrap">${w.focusMin}m</span></div>`).join('')
     : `<div class="muted">${t('当前无活跃 Worktree。', 'No active worktrees.')}</div>`
 
   const codex = h?.codex || { weapons: [], allies: [], summons: [], bosses: [] }
@@ -1552,12 +1691,15 @@ function renderVaultTab() {
         ? `${t('掉落', 'Drop')}: ${srcs.slice(0, 2).map((rd) => labelOf(rd, ops, rd.id)).join(' / ')}${srcs.length > 2 ? ` +${srcs.length - 2}` : ''}`
         : w.craftRecipe
           ? `${t('工坊打造', 'Forge Craft')} (S${w.craftRecipe.stage})`
-          : t('初始 / 抽卡 / 商店', 'Starter / Queue / Shop')
+          : t('初始 / 祈愿 / 商店', 'Starter / Queue / Shop')
       const rar = (w.rarity || 'r').toLowerCase()
       return `<div class="codex-item ${seen ? '' : 'locked'}">
-        <div class="row-between">
+        <div class="row-between-nowrap">
           <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(w.element))}·${esc(weaponSeriesLabel(w.series))}]</strong> ${esc(labelOf(w, ops, w.id))}</span></span>
-          ${firstUnlocked ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>` : `<span class="muted mono">${seen ? t('已收录', 'Seen') : t('未得', 'New')}</span>`}
+          <span class="row-nowrap" style="gap:4px">
+            <span class="muted mono">${seen ? '✓' : t('未得', 'New')}</span>
+            ${firstUnlocked ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>` : ''}
+          </span>
         </div>
         <div class="muted ellipsis">${esc(formatWeaponStats(w.stats, ops))} · ${esc(srcLabel)}</div>
       </div>`
@@ -1570,11 +1712,11 @@ function renderVaultTab() {
       const statusTxt = inst
         ? `Lv.${inst[1]}/${40 + (inst[2] || 0) * 10} · ${inst[2] || 0}★ · ${t('觉', 'T')}${inst[3] || 0}`
         : a.legendary
-          ? t('工坊传奇打造 (S5)', 'Forge Elite (S5)')
-          : t('祈愿池获取', 'Queue Pull')
+          ? t('工坊传奇 (S5)', 'Forge Elite (S5)')
+          : t('祈愿获取', 'Queue Pull')
       const pas = a.kit ? `${ops ? a.kit.passives[0].ops : a.kit.passives[0].zh} · ${ops ? a.kit.ougiBonus.ops : a.kit.ougiBonus.zh}` : ''
       return `<div class="codex-item ${inst ? '' : 'locked'}">
-        <div class="row-between">
+        <div class="row-between-nowrap">
           <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(a.legendary ? 'LEG' : rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(a.element))}·${esc(weaponKindLabel(a.weaponKind))}]</strong> ${esc(labelOf(a, ops, a.id))}</span></span>
           <span class="mono muted nowrap">${esc(statusTxt)}</span>
         </div>
@@ -1589,14 +1731,14 @@ function renderVaultTab() {
       const firstUnlocked = srcs.find((rd) => rd.stage <= p.unlockedStage)
       const srcTxt = srcs.length
         ? `${t('掉落', 'Drop')}: ${srcs.map((rd) => labelOf(rd, ops, rd.id)).join('/')}`
-        : t('祈愿池 / 自选', 'Queue / Pick')
+        : t('祈愿 / 自选', 'Queue / Pick')
       return `<div class="codex-item ${inst ? '' : 'locked'}">
-        <div class="row-between">
+        <div class="row-between-nowrap">
           <span class="ellipsis"><strong>[${esc(elementLabel(s.element))}] ${esc(labelOf(s, ops, s.id))}</strong></span>
-          <div class="row" style="gap:4px">
+          <span class="row-nowrap" style="gap:4px">
             <span class="mono muted">${inst ? `${inst[1]}★` : t('未拥有', 'Unowned')}</span>
             ${firstUnlocked ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>` : ''}
-          </div>
+          </span>
         </div>
         <div class="muted ellipsis">${esc(formatSummonBrief(s, inst ? inst[1] : 0, ops))} · ${esc(srcTxt)}</div>
       </div>`
@@ -1609,15 +1751,16 @@ function renderVaultTab() {
       const unlocked = rd.stage <= p.unlockedStage
       const matTxt = rd.drops?.material ? `${matLabel(rd.drops.material, ops)}×${rd.drops.amount}` : ''
       const dropWpn = rd.drops?.weaponId ? weaponLabel(rd.drops.weaponId) : ''
+      const dropSmn = rd.summonDropId ? `${t('召', 'Smn')}:${summonLabel(rd.summonDropId)}` : ''
       return `<div class="codex-item ${count > 0 ? '' : 'locked'}">
-        <div class="row-between">
+        <div class="row-between-nowrap">
           <span class="ellipsis"><strong>[T${rd.tier}·${esc(elementLabel(rd.element))}] ${esc(labelOf(rd, ops, rd.id))}</strong>${rd.hitShield ? ` <span class="badge mono">${t('盾', 'S')}${rd.hitShield}</span>` : ''}</span>
-          <div class="row" style="gap:4px">
+          <span class="row-nowrap" style="gap:4px">
             <span class="mono muted">${count > 0 ? `${t('通', 'Clr')}×${count}` : `S${rd.stage}`}</span>
             ${unlocked ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(rd.id)}">${t('挑战', 'Go')}</button>` : ''}
-          </div>
+          </span>
         </div>
-        <div class="muted ellipsis">${t('掉落', 'Drops')}: ${esc(matTxt)}${dropWpn ? ` · ${esc(dropWpn)}` : ''}</div>
+        <div class="muted ellipsis">${t('掉落', 'Drops')}: ${esc([matTxt, dropWpn, dropSmn].filter(Boolean).join(' · '))}</div>
       </div>`
     }).join('')
     codexDetailHtml = `<div class="codex-list">${items}</div>`
@@ -1625,10 +1768,10 @@ function renderVaultTab() {
 
   return `
     <div class="card">
-      <div class="card-title"><span>${t('资源与材料 (含掉落反查)', 'Resources & Drop Sources')}</span></div>
+      <div class="card-title"><span>${t('资源与材料', 'Resources & Materials')}</span></div>
       <div class="grid-3" style="margin-bottom:6px">
-        <div class="stat-box"><div class="stat-label">${t('金币', 'Gold')}</div><div class="stat-val mono">${p.gold}</div></div>
-        <div class="stat-box"><div class="stat-label">${t('星尘', 'Dust')}</div><div class="stat-val mono">${p.stardust}</div></div>
+        <div class="stat-box" title="${p.gold}"><div class="stat-label">${t('金币', 'Gold')}</div><div class="stat-val mono">${fmtNum(p.gold)}</div></div>
+        <div class="stat-box" title="${p.stardust}"><div class="stat-label">${t('星尘', 'Dust')}</div><div class="stat-val mono">${fmtNum(p.stardust)}</div></div>
         <div class="stat-box"><div class="stat-label">${t('药水(绿/蓝)', 'Rx (G/B)')}</div><div class="stat-val mono">${p.potionPool.green}/${p.potionPool.blue}</div></div>
       </div>
       <table class="compact-table">
@@ -1638,28 +1781,29 @@ function renderVaultTab() {
     </div>
     <div class="card">
       <div class="card-title"><span>${t('自动分解过滤', 'Auto-Salvage Filter')}</span></div>
-      <div class="row">${salvageBtns}</div>
+      <div class="row" style="margin-bottom:4px">${salvageBtns}</div>
+      <div class="muted">${t('自动分解副本新掉落的低品质武器为碎片，不影响已有武器与手动打造。', 'Auto-salvages new drops into scrap; never affects owned or crafted items.')}</div>
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('专注看板与图鉴', 'Focus & Codex')}</span><span class="muted">${t('点卡片展开明细', 'Click to expand')}</span></div>
+      <div class="card-title"><span>${t('专注与图鉴', 'Focus & Codex')}</span><span class="muted mono">${t('加成', 'Aura')} +${auraPct}%</span></div>
       ${wtHtml}
       <div class="grid-2" style="margin-top:6px">
         <button class="stat-box codex-btn ${vaultCodexSection === 'weapons' ? 'active' : ''}" data-act="vault-codex" data-sec="weapons"><div class="stat-label">${t('武器图鉴', 'Weapons')}</div><div class="stat-val mono">${codex.weapons.length}/${catalog?.weapons?.length || 75}</div></button>
         <button class="stat-box codex-btn ${vaultCodexSection === 'allies' ? 'active' : ''}" data-act="vault-codex" data-sec="allies"><div class="stat-label">${t('队友名册', 'Allies')}</div><div class="stat-val mono">${codex.allies.length}/${catalog?.allies?.length || 36}</div></button>
         <button class="stat-box codex-btn ${vaultCodexSection === 'summons' ? 'active' : ''}" data-act="vault-codex" data-sec="summons"><div class="stat-label">${t('召唤库', 'Summons')}</div><div class="stat-val mono">${codex.summons.length}/${catalog?.summons?.length || 14}</div></button>
-        <button class="stat-box codex-btn ${vaultCodexSection === 'bosses' ? 'active' : ''}" data-act="vault-codex" data-sec="bosses"><div class="stat-label">${t('首领掉落表', 'Boss Drops')}</div><div class="stat-val mono">${codex.bosses.length}/${catalog?.raids?.length || 32}</div></button>
+        <button class="stat-box codex-btn ${vaultCodexSection === 'bosses' ? 'active' : ''}" data-act="vault-codex" data-sec="bosses"><div class="stat-label">${t('首领掉落', 'Boss Drops')}</div><div class="stat-val mono">${codex.bosses.length}/${catalog?.raids?.length || 32}</div></button>
       </div>
       ${codexDetailHtml}
     </div>
     <div class="card">
       <div class="card-title"><span>${t('存档管理', 'Save Management')}</span></div>
-      <div class="row" style="margin-bottom:6px">
-        <button class="btn btn-sm" data-act="save-export">${t('导出存档', 'Export')}</button>
-        <button class="btn btn-sm" data-act="save-import">${t('导入存档', 'Import')}</button>
-        <button class="btn btn-sm btn-danger" data-act="save-reset">${confirmReset ? t('确认重置?', 'Confirm Reset?') : t('重置存档', 'Reset')}</button>
+      <div class="row">
+        <button class="btn btn-xs ${savePanelMode === 'export' ? 'btn-active' : ''}" data-act="save-export">${t('导出存档', 'Export')}</button>
+        <button class="btn btn-xs ${savePanelMode === 'import' ? 'btn-active' : ''}" data-act="toggle-import">${t('导入存档', 'Import')}</button>
+        <button class="btn btn-xs btn-danger" data-act="save-reset">${confirmReset ? t('确认重置?', 'Confirm Reset?') : t('重置存档', 'Reset')}</button>
       </div>
-      ${exportText ? `<textarea class="inp" readonly data-role="export-box">${esc(exportText)}</textarea>` : ''}
-      <textarea class="inp" placeholder="${t('粘贴 v2 JSON 存档后点击导入', 'Paste v2 JSON save then click Import')}" data-role="import-box">${esc(importText)}</textarea>
+      ${savePanelMode === 'export' && exportText ? `<textarea class="inp" style="margin-top:6px" readonly data-role="export-box">${esc(exportText)}</textarea>` : ''}
+      ${savePanelMode === 'import' ? `<textarea class="inp" style="margin-top:6px" placeholder="${t('粘贴 v2 JSON 存档后点击确认导入', 'Paste v2 JSON save then click Confirm')}" data-role="import-box">${esc(importText)}</textarea><div class="row" style="margin-top:5px"><button class="btn btn-xs btn-primary" data-act="save-import">${t('确认导入', 'Confirm Import')}</button><button class="btn btn-xs" data-act="close-save-panel">${t('取消', 'Cancel')}</button></div>` : ''}
     </div>`
 }
 
@@ -1667,8 +1811,12 @@ function battleStructKey() {
   const p = state.player
   const b = state.battle
   const ops = opsMode()
+  const pre = activePreset()
   return [
     'battle',
+    p.sleeping ? 1 : 0,
+    p.lastOfflineReport ? `${p.lastOfflineReport.elapsedMs}:${p.lastOfflineReport.clears}:${dismissedOfflineKey}` : '',
+    pre?.mainhandUid ? 1 : 0,
     b.activeRaidId || '',
     b.boss ? 1 : 0,
     b.faEnabled ? 1 : 0,
@@ -1689,8 +1837,7 @@ function battleStructKey() {
     (b.triggeredHpMarks || []).length,
     b.tribulationLayer || 0,
     b.tribulationBestLayer || 0,
-    (b.units || []).map((u) => `${u.id}:${u.guard ? 1 : 0}`).join(','),
-    (p.farm || []).map((f) => f.cropId).join(',')
+    (b.units || []).map((u) => `${u.id}:${u.guard ? 1 : 0}`).join(',')
   ].join('|')
 }
 
@@ -1717,6 +1864,7 @@ function patchBattleLive() {
   if (hpGhostEl && hpGhostEl.style.width !== `${bossHpPct}%`) hpGhostEl.style.width = `${bossHpPct}%`
   const pipsEl = slotBody.querySelector('[data-live="boss-pips"]')
   setText(pipsEl, `${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}`)
+
   const buffsEl = slotBody.querySelector('[data-live="boss-buffs"]')
   if (buffsEl) {
     const hasShieldSub = (b.subParts || []).some((sp) => sp.hp > 0 && sp.role === 'shield')
@@ -1725,12 +1873,13 @@ function patchBattleLive() {
       boss.hitShield > 0 ? `${t('计数盾', 'HitShd')} ${boss.hitShield}${t('层', '')}` : '',
       boss.defenseDown > 0 ? `${t('破甲', 'DEF-')} ${pct(boss.defenseDown)}` : '',
       boss.attackDown > 0 ? `${t('降攻', 'ATK-')} ${pct(boss.attackDown)}` : '',
-      boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}T` : '',
-      boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}T` : '',
+      boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}${t('回', 'T')}` : '',
+      boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}${t('回', 'T')}` : '',
       ...(boss.buffs || []).map((bf) => buffLabel(bf, ops))
     ].filter(Boolean)
     setText(buffsEl, bossBuffs.length ? bossBuffs.join(' · ') : t('无状态', 'No effects'))
   }
+
   const subParts = b.subParts || []
   for (let i = 0; i < subParts.length; i++) {
     const sp = subParts[i]
@@ -1740,31 +1889,16 @@ function patchBattleLive() {
     const spHp = slotBody.querySelector(`[data-live="sub-hp-${i}"]`)
     setText(spHp, `${fmtNum(sp.hp)}/${fmtNum(sp.maxHp)}`)
     const spChg = slotBody.querySelector(`[data-live="sub-chg-${i}"]`)
-    if (spChg && sp.role === 'atk') setText(spChg, renderPips(sp.charge, sp.chargeMax))
+    if (spChg) setText(spChg, sp.role === 'atk' ? renderPips(sp.charge, sp.chargeMax) : `${spPct}%`)
   }
+
   const statusEl = slotBody.querySelector('[data-live="boss-status"]')
   if (statusEl) {
-    let nextCls = 'boss-status-slot boss-status-idle'
-    let nextTxt = t('交战中 · Boss 普攻 [单体]', 'Engaged · Boss normal [1T]')
-    if (b.pendingOmen) {
-      const ruleMeta = OMEN_RULE_LABELS[b.pendingOmen.cancelRule.kind]
-      const ruleName = ruleMeta ? (ops ? ruleMeta.ops : ruleMeta.zh) : b.pendingOmen.cancelRule.kind
-      const omenName = bossRaid
-        ? labelOf([bossRaid.chargeOmen, ...(bossRaid.hpTriggers || []).map((x) => x.omen)].find((o) => o.id === b.pendingOmen.id) || bossRaid.chargeOmen, ops, t('强力攻击', 'Heavy load'))
-        : t('强力攻击', 'Heavy load')
-      nextCls = 'boss-status-slot boss-status-omen'
-      nextTxt = `${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : t('[单体] ', '[1T] ')}${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
-    } else if (b.result) {
-      const waitSec = Math.max(1, Math.ceil((b.respawnMs || 0) / 1000))
-      nextCls = 'boss-status-slot boss-status-result'
-      nextTxt =
-        b.result === 'won'
-          ? t(`讨伐成功！${waitSec}s 后进入下一场（可查看下方战利品）`, `Cleared! Next run in ${waitSec}s`)
-          : t(`战败重整中，${waitSec}s 后重新挑战…`, `Wiped, regrouping in ${waitSec}s…`)
-    }
-    if (statusEl.className !== nextCls) statusEl.className = nextCls
-    setText(statusEl, nextTxt)
+    const meta = computeBossStatusMeta(b, bossRaid, ops)
+    if (statusEl.className !== meta.cls) statusEl.className = meta.cls
+    setText(statusEl, meta.text)
   }
+
   const guardAllBtn = slotBody.querySelector('[data-live="guard-all-btn"]')
   if (guardAllBtn) guardAllBtn.disabled = Boolean(b.result)
 
@@ -1813,38 +1947,10 @@ function patchBattleLive() {
   const vsBarEl = slotBody.querySelector('[data-live="vs-bar"]')
   const vsDirEl = slotBody.querySelector('[data-live="vs-dir"]')
   const bossFxEl = slotBody.querySelector('[data-live="boss-fx"]')
-  if (b.result) {
-    const waitSec = Math.max(1, Math.ceil((b.respawnMs || 0) / 1000))
-    if (vsBarEl && vsDirEl) {
-      vsBarEl.className = b.result === 'won' ? 'battle-vs-bar vs-heal' : 'battle-vs-bar vs-down'
-      vsDirEl.textContent = b.result === 'won' ? '✦' : '·'
-    }
-    if (bossFxEl) {
-      setText(
-        bossFxEl,
-        b.result === 'won'
-          ? t(`本场结算完成 · ${waitSec}s 后开启下一场`, `Clear complete · next run in ${waitSec}s`)
-          : t(`队伍休整中 · ${waitSec}s 后重开`, `Regrouping · restart in ${waitSec}s`)
-      )
-    }
-  } else {
-    if (bossFxEl) {
-      const fxTxt = la ? (ops ? la.ops : la.zh) : t('等待首轮交锋…', 'Waiting for first strike…')
-      setText(bossFxEl, fxTxt)
-    }
-    if (vsBarEl && vsDirEl && isNewAction && la) {
-      if (la.burstUnits?.length) {
-        vsBarEl.className = 'battle-vs-bar vs-burst'
-        vsDirEl.textContent = la.burstUnits.length >= 2 ? '▲▲' : '▲'
-      } else if (la.kind === 'potion' || (la.kind === 'skill' && (la.zh.includes('回血') || la.zh.includes('净化') || la.zh.includes('复活')))) {
-        vsBarEl.className = 'battle-vs-bar vs-heal'
-        vsDirEl.textContent = '✦'
-      } else {
-        vsBarEl.className = 'battle-vs-bar vs-up'
-        vsDirEl.textContent = '▲'
-      }
-    }
-  }
+  const vsMeta = computeVsBarState(b, ops)
+  if (vsBarEl && vsBarEl.className !== vsMeta.cls) vsBarEl.className = vsMeta.cls
+  if (vsDirEl) setText(vsDirEl, vsMeta.dir)
+  if (bossFxEl) setText(bossFxEl, vsMeta.text)
 
   const bossCardEl = slotBody.querySelector('[data-live="boss-card"]')
   const bossFloatEl = slotBody.querySelector('[data-live="boss-float"]')
@@ -1923,7 +2029,7 @@ function patchBattleLive() {
       cardEl.classList.toggle('unit-guarding', isGuarding)
 
       if (hasBossBeat && (wasTargetedByBoss || hpDrop > 0 || shieldDrop > 0 || endured || evaded)) {
-        const scopePre = bossHitAoe ? t('全体 ', 'AOE ') : u.taunt > 0 ? t('嘲讽 ', 'TNT ') : t('单体 ', '1T ')
+        const scopePre = bossHitAoe ? t('全体 ', 'AOE ') : u.taunt > 0 ? t('嘲讽 ', 'TNT ') : ''
         const hitTxt = endured
           ? `${scopePre}${t('免死!', 'ENDURE!')} -${fmtNum(hpDrop)}`
           : evaded
@@ -1936,14 +2042,13 @@ function patchBattleLive() {
         deferredBossHits.push({ idx, hitTxt, evaded })
       }
 
-      // Beat 1: player skill / burst / attack / heal / gauge buildup
       if (isNewAction && isBurstUnit) {
         triggerAnim(cardEl, 'fx-unit-burst')
         const bLbl = chargeDrop >= 200 ? t('★★双发必杀!', '2x BURST!') : t('★必杀!', 'BURST!')
         showFloatTag(uFloatEl, bLbl, 'tag-burst')
       } else if (!hasBossBeat && (hpDrop > 0 || shieldDrop > 0 || endured || wasTargetedByBoss)) {
         triggerAnim(cardEl, bossHitAoe ? 'fx-unit-aoe' : 'fx-unit-hit')
-        const scopePre = bossHitAoe ? t('全体 ', 'AOE ') : u.taunt > 0 ? t('嘲讽 ', 'TNT ') : t('单体 ', '1T ')
+        const scopePre = bossHitAoe ? t('全体 ', 'AOE ') : u.taunt > 0 ? t('嘲讽 ', 'TNT ') : ''
         const hitTxt = endured
           ? `${scopePre}${t('免死!', 'ENDURE!')} -${fmtNum(hpDrop)}`
           : evaded
@@ -2007,20 +2112,6 @@ function patchBattleLive() {
       const nextBuffsHtml = renderUnitBuffPills(u, idx, isGuarding, ops)
       if (uBuffsEl.innerHTML !== nextBuffsHtml) uBuffsEl.innerHTML = nextBuffsHtml
     }
-    const uStatus = slotBody.querySelector(`[data-live="u-status-${idx}"]`)
-    if (uStatus) {
-      const castSk = isActing ? skills[la.skillIndex] : null
-      const castLine = isActing && la
-        ? (ops ? la.ops : la.zh).replace(/^#\d+\s+\S+\s+/, '▶ ')
-        : isBurstUnit
-          ? `${t('★ 释放必杀', '★ BURST')}${la?.burstBonusZh ? ` · ${ops ? la.burstBonusOps : la.burstBonusZh}` : ''}`
-          : ''
-      const txt = castLine || t('待命中', 'Ready')
-      setText(uStatus, txt)
-      uStatus.title = txt
-      const nextCls = `unit-status-line muted${isBurstUnit ? ' fx-text-burst' : castLine && castSk ? ` fx-text fx-text-${castSk.color}` : ''}`
-      if (uStatus.className !== nextCls) uStatus.className = nextCls
-    }
     for (let sIdx = 0; sIdx < 3; sIdx++) {
       const cd = u.skillCds?.[sIdx] || 0
       const chipEl = slotBody.querySelector(`[data-live="u-sk-${idx}-${sIdx}"]`)
@@ -2041,7 +2132,6 @@ function patchBattleLive() {
     if (gUnitBtn) gUnitBtn.disabled = Boolean(b.result) || b.potionsLeft.green <= 0 || boss.noPotion > 0 || u.hp <= 0 || u.hp >= u.maxHp
   }
 
-  // Beat 2 (staggered after player attack/burst): clearly show Boss retaliation & targeted unit(s)!
   if (hasBossBeat && la?.bossHit) {
     const bh = la.bossHit
     const beatDelay = Math.max(280, Math.round(620 / (p.settings?.battleSpeed || 1)))
@@ -2064,13 +2154,8 @@ function patchBattleLive() {
       for (const item of deferredBossHits) {
         const uCard = slotBody.querySelector(`[data-live="u-card-${item.idx}"]`)
         const uFloat = slotBody.querySelector(`[data-live="u-float-${item.idx}"]`)
-        const uSt = slotBody.querySelector(`[data-live="u-status-${item.idx}"]`)
         triggerAnim(uCard, bh.aoe ? 'fx-unit-aoe' : 'fx-unit-hit')
         showFloatTag(uFloat, item.hitTxt, item.evaded ? 'tag-buff' : bossElemCls)
-        if (uSt) {
-          uSt.textContent = `← ${item.hitTxt}`
-          uSt.className = 'unit-status-line muted status-has-debuff'
-        }
       }
     }, beatDelay)
   }
@@ -2096,7 +2181,7 @@ function patchBattleLive() {
   }
 
   const consStock = slotBody.querySelector('[data-live="cons-stock"]')
-  if (consStock) consStock.textContent = boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}T` : `${t('库存', 'Stock')} ${p.potionPool.green}/${p.potionPool.blue}`
+  if (consStock) consStock.textContent = boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}${t('回', 'T')}` : `${t('库存', 'Stock')} ${t('绿', 'G')}${p.potionPool.green}/${t('蓝', 'B')}${p.potionPool.blue}`
   const consGLeft = slotBody.querySelector('[data-live="cons-green-left"]')
   if (consGLeft) consGLeft.textContent = `${b.potionsLeft.green}/2`
   const consBLeft = slotBody.querySelector('[data-live="cons-blue-left"]')
@@ -2149,6 +2234,8 @@ function forgeStructKey() {
   const r = state.roster
   return JSON.stringify([
     'forge',
+    p.sleeping ? 1 : 0,
+    p.lastOfflineReport ? `${p.lastOfflineReport.elapsedMs}:${p.lastOfflineReport.clears}:${dismissedOfflineKey}` : '',
     forgeSubTab,
     forgeFilterSeries,
     forgeFilterElement,
@@ -2244,29 +2331,31 @@ function render(force = false) {
     if (isUserInteracting()) return
   }
 
-  let html = ''
+  let bodyInner = ''
   if (activeTab === 'battle') {
-    html = renderBattleTab()
+    bodyInner = renderBattleTab()
     lastBattleStructKey = battleStructKey()
     lastForgeStructKey = ''
     captureBattleSnap()
   } else if (activeTab === 'grid') {
-    html = renderGridTab()
+    bodyInner = renderGridTab()
     lastBattleStructKey = ''
     lastForgeStructKey = ''
   } else if (activeTab === 'forge') {
-    html = renderForgeTab()
+    bodyInner = renderForgeTab()
     lastForgeStructKey = forgeStructKey()
     lastBattleStructKey = ''
   } else if (activeTab === 'gacha') {
-    html = renderGachaTab()
+    bodyInner = renderGachaTab()
     lastBattleStructKey = ''
     lastForgeStructKey = ''
   } else {
-    html = renderVaultTab()
+    bodyInner = renderVaultTab()
     lastBattleStructKey = ''
     lastForgeStructKey = ''
   }
+
+  const html = renderGlobalBanners() + bodyInner
   if (html !== lastBodyHtml && slotBody) {
     const savedScrolls = []
     for (const sel of ['.log-list', '.weapon-list', '.craft-list', '.weapon-scroll', '.codex-list']) {
@@ -2305,6 +2394,15 @@ document.addEventListener('click', async (ev) => {
   if (!act || !state) return
 
   switch (act) {
+    case 'dismiss-offline':
+      dismissedOfflineKey = btn.dataset.key || ''
+      render(true)
+      break
+    case 'goto-grid-main':
+      activeTab = 'grid'
+      activeGridSlot = 'main'
+      render(true)
+      break
     case 'toggle-logs':
       logsExpanded = !logsExpanded
       render(true)
@@ -2320,6 +2418,11 @@ document.addEventListener('click', async (ev) => {
     case 'raid-start':
       await dispatch({ type: 'raid.start', raidId: selectedRaidId })
       break
+    case 'raid-restart': {
+      const rid = state.battle?.activeRaidId || selectedRaidId
+      if (rid) await dispatch({ type: 'raid.start', raidId: rid })
+      break
+    }
     case 'raid-stop':
       battleInspectUnit = null
       await dispatch({ type: 'raid.stop' })
@@ -2455,6 +2558,7 @@ document.addEventListener('click', async (ev) => {
       const rid = btn.dataset.raid
       if (rid) {
         selectedRaidId = rid
+        raidSelectionInitialized = true
         activeTab = 'battle'
         render(true)
         await dispatch({ type: 'raid.start', raidId: rid })
@@ -2542,16 +2646,25 @@ document.addEventListener('click', async (ev) => {
       try {
         const data = await request('save.export')
         exportText = JSON.stringify(data, null, 2)
+        savePanelMode = 'export'
         if (navigator.clipboard?.writeText) {
           navigator.clipboard.writeText(exportText).catch(() => {})
         }
-        showToast(t('已生成导出 JSON。', 'Export JSON ready.'), 'good')
+        showToast(t('已生成导出 JSON（已尝试复制）。', 'Export JSON ready.'), 'good')
         render(true)
       } catch {
         showToast(t('导出失败。', 'Export failed.'), 'bad')
       }
       break
     }
+    case 'toggle-import':
+      savePanelMode = savePanelMode === 'import' ? null : 'import'
+      render(true)
+      break
+    case 'close-save-panel':
+      savePanelMode = null
+      render(true)
+      break
     case 'save-import': {
       const box = slotBody?.querySelector('[data-role="import-box"]')
       importText = box ? box.value : importText
@@ -2562,8 +2675,10 @@ document.addEventListener('click', async (ev) => {
       const res = await request('save.import', { raw: importText })
       if (res?.ok && res.state) {
         state = res.state
+        raidSelectionInitialized = false
         syncSelections()
         importText = ''
+        savePanelMode = null
         showToast(res.message || t('存档已导入。', 'Save imported.'), 'good')
       } else {
         showToast(res?.message || t('导入失败。', 'Import failed.'), 'bad')
@@ -2582,9 +2697,11 @@ document.addEventListener('click', async (ev) => {
       const res = await request('save.reset')
       if (res?.ok && res.state) {
         state = res.state
+        raidSelectionInitialized = false
         syncSelections()
         lastPullText = ''
         exportText = ''
+        savePanelMode = null
         showToast(res.message || t('已重置。', 'Save reset.'), 'good')
       } else {
         showToast(t('重置失败。', 'Reset failed.'), 'bad')
@@ -2606,6 +2723,7 @@ document.addEventListener('change', async (ev) => {
   }
   if (el.dataset.sel === 'star-mat') {
     selectedStarMat = el.value
+    render(true)
     return
   }
   if (el.dataset.sel === 'gem2') {

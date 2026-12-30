@@ -85,7 +85,8 @@ export type RaidDef = {
   subParts?: RaidSubPartDef[]
   hpTriggers: { hpPct: number; omen: OmenDef }[]
   chargeOmen: OmenDef
-  drops: { weaponId: string; chance: number; material: string; amount: number }
+  drops: { weaponId: string; chance: number; material: string; amount: number; materialChance?: number }
+  staminaCost?: number
   dropPool?: RaidDropEntry[]
   summonDropId?: string
   summonDropChance?: number
@@ -952,3 +953,17 @@ export const RAIDS: readonly RaidDef[] = [
 ]
 
 export const RAID_BY_ID = Object.fromEntries(RAIDS.map((x) => [x.id, x])) as Record<string, RaidDef>
+
+const STAMINA_COST_BY_TIER: Record<RaidTier, number> = { 0: 0, 1: 4, 2: 6, 3: 8, 4: 10, 5: 12, 6: 15 }
+const MATERIAL_CHANCE_BY_TIER: Record<RaidTier, number> = { 0: 0.85, 1: 0.75, 2: 0.68, 3: 0.6, 4: 0.52, 5: 0.45, 6: 0.4 }
+
+export function getRaidStaminaCost(raid: RaidDef): number {
+  if (typeof raid.staminaCost === 'number' && Number.isFinite(raid.staminaCost)) return Math.max(0, Math.floor(raid.staminaCost))
+  return STAMINA_COST_BY_TIER[raid.tier] ?? 0
+}
+
+export function getRaidMaterialChance(raid: RaidDef): number {
+  const o = raid.drops.materialChance
+  if (typeof o === 'number' && Number.isFinite(o)) return Math.min(1, Math.max(0, o))
+  return MATERIAL_CHANCE_BY_TIER[raid.tier] ?? 0.5
+}

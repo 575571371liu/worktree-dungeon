@@ -3,10 +3,10 @@ import { buildGridV2, chargeForHits, resolveGridHit, rollNormalHits, type GridAu
 import { ELEMENT_META, type ElementType, type WeaponKind } from '../../content/elements'
 import { ALLY_BY_ID, getAllyCombatKit, getMainhandOugiBonus } from '../content/allies'
 import { CLASS_BY_ID, type SkillEffect } from '../content/classes'
-import { getEndlessScaling, RAID_BY_ID, type OmenDef } from '../content/raids'
+import { getEndlessScaling, getRaidMaterialChance, getRaidStaminaCost, RAID_BY_ID, type OmenDef } from '../content/raids'
 import { SUMMON_BY_ID } from '../content/summons'
 import { WEAPON_BY_ID } from '../../content/weapons'
-import type { V2BattleLogEntry, V2BattleState, V2PlayerState, V2RosterState, V2UnitFxTag } from '../protocol'
+import { getMaxStamina, type V2BattleLogEntry, type V2BattleState, type V2PlayerState, type V2RosterState, type V2UnitFxTag } from '../protocol'
 import { buildParty } from './party'
 import { addWeapon } from './forge'
 import { grantAllyXp, grantPlayerAndClassXp, updateRaidProgress } from './progression'
@@ -615,6 +615,67 @@ function strike(
   return true
 }
 
+export const STAMINA_REGEN_INTERVAL_MS = 180_000
+export const STAMINA_TONIC_RESTORE = 50
+export const STAMINA_BOOST = { gold: 1.2, xp: 1.2, mat: 1.25, weapon: 1.2 } as const
+export const STAMINA_LOW = { gold: 0.5, xp: 0.5, mat: 0.5, weapon: 0.5 } as const
+
+/** Mutates the player in place: fills a missing stamina block (legacy saves) and keeps max in sync with rank. */
+export function ensureStamina(p: V2PlayerState): NonNullable<V2PlayerState['stamina']> {
+  const max = getMaxStamina(p.rank)
+  if (!p.stamina || !Number.isFinite(p.stamina.current) || !Number.isFinite(p.stamina.max)) {
+    p.stamina = { current: max, max, regenCarryMs: 0 }
+  } else if (p.stamina.max !== max) {
+    p.stamina.max = max
+  }
+  return p.stamina
+}
+
+export function regenStamina(player: V2PlayerState, dtMs: number): V2PlayerState {
+  const p = copy(player)
+  const st = ensureStamina(p)
+  if (dtMs <= 0) return p
+  if (st.current >= st.max) {
+    st.regenCarryMs = 0
+    return p
+  }
+  const total = (st.regenCarryMs ?? 0) + dtMs
+  const gain = Math.floor(total / STAMINA_REGEN_INTERVAL_MS)
+  st.current = Math.min(st.max, st.current + gain)
+  st.regenCarryMs = st.current >= st.max ? 0 : total - gain * STAMINA_REGEN_INTERVAL_MS
+  return p
+}
+
+export function restoreStamina(player: V2PlayerState, amount: number): V2PlayerState {
+  const p = copy(player)
+  const st = ensureStamina(p)
+  if (amount <= 0) return p
+  if (st.current < st.max) st.current = Math.min(st.max, st.current + amount)
+  return p
+}
+
+export function drinkStaminaTonic(player: V2PlayerState, count = 1): { player: V2PlayerState; used: number; gained: number } {
+  const p = copy(player)
+  const st = ensureStamina(p)
+  const want = Math.max(1, Math.floor(Number.isFinite(count) ? count : 1))
+  const have = p.materials.stamina_tonic ?? 0
+  if (have <= 0) throw error('Insufficient materials')
+  const cap = st.max + STAMINA_TONIC_RESTORE
+  let used = 0
+  const before = st.current
+  while (used < want && used < have && st.current < cap) {
+    st.current = Math.min(cap, st.current + STAMINA_TONIC_RESTORE)
+    used++
+  }
+  if (used === 0) throw error('Stamina is full')
+  p.materials.stamina_tonic = have - used
+  return { player: p, used, gained: st.current - before }
+}
+
+export function computeEffectiveMaterialChance(raid: Parameters<typeof getRaidMaterialChance>[0], dropMult: number, staminaMatMult: number): number {
+  return Math.min(0.98, Math.max(0.15, getRaidMaterialChance(raid) * dropMult * staminaMatMult))
+}
+
 export function getDropRateMultiplier(player: V2PlayerState, auraSpeedBonus = 0): number {
   let classDrop = 0
   for (const [id, level] of Object.entries(player.classLevels)) {
@@ -933,30 +994,49 @@ export function executeBattleTurn(
     b.raidClears[raid.id] = (b.raidClears[raid.id] ?? 0) + 1
     const activePresetForXp = r.presets[r.activePresetIndex]
     const activeClassId = activePresetForXp?.classId
-    grantPlayerAndClassXp(p, activeClassId && CLASS_BY_ID[activeClassId] ? activeClassId : undefined, raid.xp)
-    if (activePresetForXp?.allyIds?.length) {
-      grantAllyXp(p, r, activePresetForXp.allyIds, raid.xp)
+    const staminaState = ensureStamina(p)
+    const staminaCost = getRaidStaminaCost(raid)
+    const staminaMode: 'boosted' | 'low' = staminaCost === 0 || staminaState.current >= staminaCost ? 'boosted' : 'low'
+    const staminaMult = staminaMode === 'boosted' ? STAMINA_BOOST : STAMINA_LOW
+    const staminaSpent = staminaMode === 'boosted' ? staminaCost : 0
+    staminaState.current -= staminaSpent
+    const goldGain = Math.max(raid.gold > 0 ? 1 : 0, Math.round(raid.gold * staminaMult.gold))
+    const xpGain = Math.max(raid.xp > 0 ? 1 : 0, Math.round(raid.xp * staminaMult.xp))
+    const dropMult = getDropRateMultiplier(p, auraSpeedBonus)
+    const effectiveMatChance = computeEffectiveMaterialChance(raid, dropMult, staminaMult.mat)
+    let materialAmount = 0
+    if (rng() < effectiveMatChance) {
+      materialAmount = raid.drops.amount
+      if (effectiveMatChance >= 0.85 && rng() < 0.25) materialAmount += 1
     }
-    p.gold += raid.gold
-    p.materials[raid.drops.material] = (p.materials[raid.drops.material] ?? 0) + raid.drops.amount
+    grantPlayerAndClassXp(p, activeClassId && CLASS_BY_ID[activeClassId] ? activeClassId : undefined, xpGain)
+    if (activePresetForXp?.allyIds?.length) {
+      grantAllyXp(p, r, activePresetForXp.allyIds, xpGain)
+    }
+    p.gold += goldGain
+    p.materials[raid.drops.material] = (p.materials[raid.drops.material] ?? 0) + materialAmount
     const lootSummary: NonNullable<V2BattleState['lastVictoryLoot']> = {
       at: now,
       raidId: raid.id,
-      gold: raid.gold,
-      xp: raid.xp,
+      gold: goldGain,
+      xp: xpGain,
       materialId: raid.drops.material,
-      materialAmount: raid.drops.amount,
+      materialAmount,
+      materialChance: Math.round(effectiveMatChance * 100) / 100,
+      staminaSpent: staminaSpent,
+      staminaMode,
       ...(isFirstClear ? { firstClearChest: true } : {})
     }
     let dropTextZh = ''
     let dropTextOps = ''
+    const staminaTextZh = staminaMode === 'boosted' ? (staminaSpent > 0 ? `，精力充沛 体力-${staminaSpent}` : '，精力充沛') : '，低耗挂机（收益减半）'
+    const staminaTextOps = staminaMode === 'boosted' ? (staminaSpent > 0 ? `, boosted sta-${staminaSpent}` : ', boosted') : ', low-power run (x0.5)'
     if (isFirstClear) {
       p.focusChests = Math.min(999, p.focusChests + 1)
       dropTextZh += '，首通奖励专注宝箱+1'
       dropTextOps += ', first clear crate+1'
     }
-    const dropMult = getDropRateMultiplier(p, auraSpeedBonus)
-    if (rng() < Math.min(0.95, raid.drops.chance * dropMult)) {
+    if (rng() < Math.min(0.95, raid.drops.chance * dropMult * staminaMult.weapon)) {
       let droppedWeaponId = raid.drops.weaponId
       if (raid.dropPool && raid.dropPool.length > 0) {
         const totalWeight = raid.dropPool.reduce((sum, entry) => sum + entry.weight, 0)
@@ -1021,8 +1101,8 @@ export function executeBattleTurn(
     pushBattleLog(
       b,
       now,
-      `击败 ${raid.name}！+${raid.gold}金币 +${raid.drops.amount}材料${dropTextZh}`,
-      `Cleared ${raid.opsName}! +${raid.gold}g +${raid.drops.amount}mat${dropTextOps}`,
+      `击败 ${raid.name}！+${goldGain}金币 +${materialAmount}材料${staminaTextZh}${dropTextZh}`,
+      `Cleared ${raid.opsName}! +${goldGain}g +${materialAmount}mat${staminaTextOps}${dropTextOps}`,
       'good'
     )
     updateRaidProgress(p, b.raidClears)
@@ -1108,6 +1188,7 @@ export function stepBattleTick(
   let p = copy(player)
   let r = copy(roster)
   let b = copy(battle)
+  if (!p.sleeping && dtMs > 0) p = regenStamina(p, dtMs)
   if (!b.faEnabled || p.sleeping || !b.activeRaidId || dtMs <= 0) return { player: p, roster: r, battle: b }
   if (!r.presets[r.activePresetIndex]?.mainhandUid) return { player: p, roster: r, battle: b }
   let time = dtMs
