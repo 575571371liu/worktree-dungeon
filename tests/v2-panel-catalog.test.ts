@@ -25,17 +25,22 @@ import {
   BUFF_LABELS,
   SERIES_FALLBACK,
   analyzeSquadForRaid,
+  awakePathLabel,
   buffLabel,
+  buffTip,
   currencyLabel,
   endlessAffixLabel,
   esc,
   findDropSources,
   fmtNum,
+  formatCropYield,
   formatGridDelta,
   formatSharedBonus,
+  formatSkillBrief,
   formatSkillEffects,
   formatSummonBrief,
   formatWeaponStats,
+  gemLabel,
   labelOf,
   matLabel,
   pct,
@@ -149,6 +154,8 @@ describe('panel catalog & frontend-backend parity', () => {
     }
     for (const key of Object.keys(BUFF_LABELS)) {
       assert.equal(CJK.test(buffLabel(key, true)), false)
+      assert.equal(CJK.test(buffTip(key, true)), false)
+      assert.ok(buffTip(key, false).length > 0)
     }
     for (const key of Object.keys(SERIES_FALLBACK)) {
       assert.equal(CJK.test(seriesLabel(key, null, true)), false)
@@ -167,11 +174,23 @@ describe('panel catalog & frontend-backend parity', () => {
       assert.equal(CJK.test(formatSharedBonus(c.shared, true)), false)
       for (const sk of c.skills) {
         assert.equal(CJK.test(formatSkillEffects(sk.effects, true)), false)
+        assert.equal(CJK.test(formatSkillBrief(sk.effects, true)), false)
       }
     }
     for (const s of SUMMONS) {
       assert.equal(CJK.test(formatSummonBrief(s, 3, true)), false)
     }
+    for (const p of ['attack', 'defense', 'multi']) {
+      assert.equal(CJK.test(awakePathLabel(p, true)), false)
+      assert.ok(awakePathLabel(p, false).length > 0)
+    }
+    for (const gm of ['highHp', 'lowHp', 'perTurn', 'lowHpDefense', 'cap']) {
+      assert.equal(CJK.test(gemLabel(gm, true)), false)
+      assert.ok(gemLabel(gm, false).length > 0)
+    }
+    assert.equal(CJK.test(formatCropYield({ durationMs: 600000, output: 'green', amount: 1 }, true)), false)
+    assert.equal(CJK.test(formatCropYield({ durationMs: 1800000, output: 'awakening_fragment', amount: 1 }, true)), false)
+    assert.ok(formatCropYield({ durationMs: 600000, output: 'green', amount: 1 }, false).includes('绿药'))
   })
 
   test('assets-map resolves all classes, allies, summons, raids, weapons, skills, farm plots and badges to real PNG files', () => {

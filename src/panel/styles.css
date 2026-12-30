@@ -121,14 +121,20 @@ html, body {
 
 .topbar {
   display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar-row {
+  display: flex;
   flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 5px;
-  padding: 5px 8px;
-  min-height: 34px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
+  min-width: 0;
 }
 
 .topbar-info {
@@ -139,6 +145,14 @@ html, body {
   min-width: 0;
   flex: 1 1 auto;
   overflow: hidden;
+}
+
+.topbar-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
 }
 
 .topbar-raid {
@@ -152,6 +166,51 @@ html, body {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.sprite-img {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  object-fit: contain;
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
+.sprite-badge { width: 14px; height: 14px; }
+.sprite-ico { width: 14px; height: 14px; }
+.sprite-skill { width: 15px; height: 15px; }
+.sprite-skill-box { width: 20px; height: 20px; }
+.sprite-sub { width: 18px; height: 18px; }
+.sprite-unit { width: 70px; height: 70px; }
+.sprite-wpn-sm { width: 18px; height: 18px; }
+.sprite-wpn-lg { width: 26px; height: 26px; }
+.sprite-farm { width: 22px; height: 22px; }
+.sprite-boss {
+  width: 64px;
+  height: 64px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  padding: 2px;
+}
+
+.boss-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+button.badge-btn {
+  cursor: pointer;
+  font: inherit;
+}
+
+button.badge-btn:hover {
+  border-color: var(--primary);
 }
 
 .tabs {
@@ -787,26 +846,234 @@ html.dark .shield-num {
   flex-shrink: 0;
 }
 
-/* ==================== Battle: Squad (1-Column Clean Cards) ==================== */
+/* ==================== Battle: Squad (Dense 2x2 Cards: Avatar + Bars + 4 Skill Boxes) ==================== */
 
-.squad-list {
-  display: flex;
-  flex-direction: column;
+.squad-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+}
+
+@media (max-width: 359px) {
+  .squad-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .unit-card {
   position: relative;
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 5px;
   min-width: 0;
-  padding: 6px 8px;
+  padding: 6px;
   border: 1px solid var(--border);
   border-left-width: 3px;
-  border-radius: 5px;
+  border-radius: 6px;
   background: var(--surface-2);
   transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+
+.unit-top-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: 0;
+}
+
+.unit-avatar-col {
+  width: 76px;
+  flex-shrink: 0;
+}
+
+button.unit-avatar-btn {
+  appearance: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 76px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+button.unit-avatar-btn:hover {
+  border-color: var(--primary);
+  background: var(--info-bg);
+}
+
+.unit-avatar-ord {
+  position: absolute;
+  left: 2px;
+  top: 1px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.15;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.unit-avatar-el {
+  position: absolute;
+  right: 2px;
+  bottom: 1px;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.15;
+  padding: 0 3px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.unit-vitals {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.unit-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.unit-meter-line {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.unit-meter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 1.15;
+}
+
+.skill-box-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.skill-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  height: 40px;
+  padding: 2px 1px;
+  border: 1px solid var(--border);
+  border-top-width: 2.5px;
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.skill-box:hover:not(:disabled) {
+  border-color: var(--primary);
+  background: var(--info-bg);
+}
+
+.skill-box:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.skill-box.skill-red { border-top-color: var(--skill-red); }
+.skill-box.skill-yellow { border-top-color: var(--skill-yellow); }
+.skill-box.skill-blue { border-top-color: var(--skill-blue); }
+.skill-box.skill-green { border-top-color: var(--skill-green); }
+.skill-box.skill-guard { border-top-color: var(--skill-blue); }
+
+.skill-box.is-inspected {
+  border-color: var(--primary);
+  background: var(--info-bg);
+}
+
+.skill-box.is-guarding {
+  border-color: var(--skill-blue);
+  background: var(--info-bg);
+  color: var(--skill-blue);
+}
+
+.skill-box.on-cd {
+  opacity: 0.56;
+  background: var(--surface-2);
+}
+
+.skill-box.skill-casting {
+  box-shadow: 0 0 0 1.5px var(--primary);
+  opacity: 1 !important;
+}
+
+.skill-box.fx-fire {
+  animation: skillFire 380ms ease-out;
+}
+
+.skill-box-lbl {
+  width: 100%;
+  text-align: center;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-box-cd {
+  position: absolute;
+  right: 2px;
+  top: 1px;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 2px;
+  border-radius: 999px;
+  background: var(--fg);
+  color: var(--surface);
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 13px;
+  text-align: center;
+}
+
+.skill-box-cd:empty {
+  display: none;
+}
+
+.guard-icon-glyph {
+  font-size: 14px;
+  line-height: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .unit-card.el-fire { border-left-color: var(--el-fire); }
@@ -831,30 +1098,6 @@ html.dark .shield-num {
   box-shadow: inset 0 0 0 1px var(--skill-blue);
 }
 
-.unit-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 20px;
-}
-
-.unit-ord {
-  font-size: 10.5px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
-
-.unit-el {
-  font-size: 10px;
-  font-weight: 600;
-  padding: 0 4px;
-  border-radius: 3px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  flex-shrink: 0;
-}
-
 button.unit-head-btn {
   appearance: none;
   border: 0;
@@ -862,11 +1105,10 @@ button.unit-head-btn {
   background: transparent;
   color: inherit;
   font: inherit;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  flex: 1 1 auto;
   cursor: pointer;
   text-align: left;
 }
@@ -921,20 +1163,48 @@ button.unit-head-btn:hover strong {
   font-weight: 700;
 }
 
+.skill-grid-2x2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
 .skill-chip-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
 }
 
+.skill-chip.skill-guard {
+  border-left-color: var(--skill-blue);
+  color: var(--muted);
+}
+
+.skill-chip.skill-guard.is-guarding {
+  background: var(--info-bg);
+  border-color: var(--skill-blue);
+  color: var(--skill-blue);
+  font-weight: 700;
+}
+
+.unit-el {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  flex-shrink: 0;
+}
+
 .skill-chip {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 3px;
+  justify-content: space-between;
+  gap: 4px;
   min-width: 0;
-  height: 24px;
-  padding: 0 5px;
+  height: 26px;
+  padding: 0 6px;
   border: 1px solid var(--border);
   border-left-width: 3px;
   border-radius: 4px;
@@ -944,6 +1214,56 @@ button.unit-head-btn:hover strong {
   font-size: 11px;
   line-height: 1;
   transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, opacity 140ms ease;
+}
+
+.skill-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.skill-chip-brief {
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.boss-buffs-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hover-tooltip {
+  position: fixed;
+  z-index: 60;
+  max-width: 270px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--fg);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 90ms ease, transform 90ms ease;
+  white-space: pre-line;
+  word-break: break-word;
+}
+
+.hover-tooltip.visible {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 button.skill-chip {
@@ -1922,7 +2242,9 @@ body.ops-mode .loot-card.loot-fresh {
 }
 
 body.ops-mode .bar-ghost,
-body.ops-mode .fx-float-tag {
+body.ops-mode .fx-float-tag,
+body.ops-mode .sprite-img,
+body.ops-mode .unit-avatar-col {
   display: none !important;
 }
 
@@ -1937,143 +2259,19 @@ body.ops-mode .cost-lack {
   color: var(--fg);
 }
 
+body.ops-mode .skill-box {
+  border-top-width: 1px;
+  border-top-color: var(--border);
+  height: 28px;
+}
+
+body.ops-mode .guard-icon-glyph {
+  display: none;
+}
+
 body.ops-mode .boss-card,
 body.ops-mode .unit-card,
-body.ops-mode .skill-chip {
+body.ops-mode .skill-chip,
+body.ops-mode .skill-box {
   animation: none !important;
-}
-
-/* ==================== Pixel sprites ==================== */
-/* All sprites are fixed-size, nearest-neighbour scaled and never wider than their slot (panel is ~360px). */
-
-.sprite-img {
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
-  object-fit: contain;
-  flex-shrink: 0;
-  display: inline-block;
-  vertical-align: middle;
-  -webkit-user-drag: none;
-  user-select: none;
-}
-
-.sprite-boss {
-  width: 52px;
-  height: 52px;
-}
-
-.sprite-sub {
-  width: 16px;
-  height: 16px;
-  margin-right: 3px;
-}
-
-.sprite-unit {
-  width: 28px;
-  height: 28px;
-  margin-right: 2px;
-}
-
-.sprite-ico {
-  width: 14px;
-  height: 14px;
-  margin-right: 3px;
-}
-
-.card-title .sprite-ico {
-  width: 16px;
-  height: 16px;
-  margin-right: 4px;
-  vertical-align: -3px;
-}
-
-.loot-chip .sprite-ico {
-  margin-right: 0;
-}
-
-.sprite-skill {
-  width: 22px;
-  height: 22px;
-}
-
-.sprite-summon {
-  width: 18px;
-  height: 18px;
-}
-
-.btn-with-ico {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-width: 0;
-}
-
-.sprite-weapon {
-  width: 22px;
-  height: 22px;
-}
-
-.sprite-farm {
-  width: 32px;
-  height: 32px;
-}
-
-.sprite-badge {
-  width: 14px;
-  height: 14px;
-}
-
-.rank-badge {
-  gap: 3px;
-}
-
-.rank-badge > [data-tb='rank-ico'] {
-  display: inline-flex;
-  align-items: center;
-}
-
-.rank-badge > [data-tb='rank-ico']:empty {
-  display: none;
-}
-
-.farm-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.wgrid-ico {
-  width: 28px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.wgrid-ico-empty {
-  border-style: dashed;
-  font-size: 14px;
-}
-
-/* Weapon tile: show the sprite alone; fall back to the kind label when the image fails to load. */
-.wgrid-ico > .sprite-img ~ span {
-  display: none;
-}
-
-.wgrid-ico.sprite-missing > span {
-  display: inline;
-}
-
-/* Ops disguise: never leak any image. */
-body.ops-mode .wgrid-ico,
-body.ops-mode .sprite-img {
-  display: none !important;
 }

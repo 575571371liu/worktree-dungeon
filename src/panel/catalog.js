@@ -134,6 +134,68 @@ export function buffLabel(id, opsMode) {
   return id
 }
 
+const BUFF_TIPS = {
+  atk_up: { zh: '攻击提升：敌方造成伤害提高 25%（可用驱散清除）', ops: 'ATK Up: +25% enemy output (dispellable)' },
+  shield_buff: { zh: '护甲增益：敌方受到伤害降低 15%（可用驱散清除）', ops: 'Armor Up: -15% damage taken (dispellable)' },
+  boost: { zh: '强化状态：敌方属性增幅中（可用驱散清除）', ops: 'Boosted: enemy stat boost (dispellable)' },
+  burn: { zh: '灼烧：每回合结束扣除 5% 最大生命（可用净化清除）', ops: 'Burn: -5% max HP per turn (cleansable)' },
+  poison: { zh: '中毒：每回合结束扣除 5% 最大生命（可用净化清除）', ops: 'Poison: -5% max HP per turn (cleansable)' },
+  slow: { zh: '减速：行动受限状态（可用净化清除）', ops: 'Slow: impaired tempo (cleansable)' },
+  blind: { zh: '致盲：视野受阻状态（可用净化清除）', ops: 'Blind: impaired sight (cleansable)' },
+  curse: { zh: '诅咒：敌方暗属性异常状态（可用净化清除）', ops: 'Curse: dark status debuff (cleansable)' },
+  no_heal: { zh: '禁疗：无法通过治疗技能回复生命（可用净化清除）', ops: 'No Heal: blocks healing skills (cleansable)' },
+  regen: { zh: '再生：每回合结束自动回复生命', ops: 'Regen: restores HP each turn' }
+}
+
+export function buffTip(id, opsMode) {
+  const meta = BUFF_TIPS[id]
+  if (meta) return opsMode ? meta.ops : meta.zh
+  return buffLabel(id, opsMode)
+}
+
+export function formatSkillBrief(effects, opsMode) {
+  if (!Array.isArray(effects) || !effects.length) return ''
+  let dmgHits = 0
+  let dmgAmt = 0
+  const tags = []
+  const flushDmg = () => {
+    if (dmgHits <= 0) return
+    const m = Number(dmgAmt.toFixed(1))
+    tags.push(dmgHits > 1 ? (opsMode ? `${dmgHits}x${m}` : `${dmgHits}段`) : (opsMode ? `${m}x` : `${m}倍`))
+    dmgHits = 0
+    dmgAmt = 0
+  }
+  for (const e of effects) {
+    if (!e || !e.kind) continue
+    if (e.kind === 'damage') {
+      if (dmgHits > 0 && Math.abs(e.amount - dmgAmt) < 0.001) dmgHits++
+      else { flushDmg(); dmgHits = 1; dmgAmt = e.amount }
+      continue
+    }
+    flushDmg()
+    const all = e.target === 'all'
+    switch (e.kind) {
+      case 'defenseDown': tags.push(opsMode ? `DEF-${Math.round(e.amount * 100)}%` : `破甲${Math.round(e.amount * 100)}%`); break
+      case 'attackDown': tags.push(opsMode ? `ATK-${Math.round(e.amount * 100)}%` : `降攻${Math.round(e.amount * 100)}%`); break
+      case 'delay': tags.push(opsMode ? `Delay-${e.amount}` : `推迟-${e.amount}`); break
+      case 'extend': tags.push(opsMode ? `Max+${e.amount}` : `上限+${e.amount}`); break
+      case 'dispel': tags.push(opsMode ? `Disp` : `驱散`); break
+      case 'cleanse': tags.push(opsMode ? `${all ? 'All ' : ''}Clns` : `${all ? '全' : ''}净化`); break
+      case 'taunt': tags.push(opsMode ? `TNT ${e.amount}T` : `嘲讽${e.amount}回`); break
+      case 'endure': tags.push(opsMode ? `END` : `免死`); break
+      case 'evade': tags.push(opsMode ? `EVD` : `闪避`); break
+      case 'shield': tags.push(opsMode ? `${all ? 'All ' : ''}SHD` : `${all ? '全' : ''}白盾${e.amount}`); break
+      case 'elemShield': tags.push(opsMode ? `EShd-${Math.round(e.amount * 100)}%` : `属盾-${Math.round(e.amount * 100)}%`); break
+      case 'invincible': tags.push(opsMode ? `INV ${e.amount}T` : `无敌${e.amount}回`); break
+      case 'heal': tags.push(opsMode ? `${all ? 'All ' : ''}+${Math.round(e.amount * 100)}%` : `${all ? '全' : ''}疗${Math.round(e.amount * 100)}%`); break
+      case 'revive': tags.push(opsMode ? `Revive` : `复活`); break
+      case 'charge': tags.push(opsMode ? `${all ? 'All ' : ''}+${e.amount}%` : `${all ? '全' : ''}+${e.amount}%`); break
+    }
+  }
+  flushDmg()
+  return tags.slice(0, 2).join('·')
+}
+
 export function renderPips(current, max) {
   const c = Math.max(0, Math.min(max, Number(current) || 0))
   const m = Math.max(0, Number(max) || 0)

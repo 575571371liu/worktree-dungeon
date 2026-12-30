@@ -1,4 +1,16 @@
 import {
+  getAllySprite,
+  getBossSprite,
+  getClassSprite,
+  getConsumableSprite,
+  getFarmPlotSprite,
+  getRankBadgeSprite,
+  getSkillSprite,
+  getSubPartSprite,
+  getSummonSprite,
+  getWeaponSprite
+} from './assets-map.js'
+import {
   AUTO_GRID_MODES,
   AWAKE_PATHS,
   GEM2_OPTIONS,
@@ -9,6 +21,7 @@ import {
   analyzeSquadForRaid,
   awakePathLabel,
   buffLabel,
+  buffTip,
   currencyLabel,
   endlessAffixLabel,
   esc,
@@ -17,6 +30,7 @@ import {
   formatCropYield,
   formatGridDelta,
   formatSharedBonus,
+  formatSkillBrief,
   formatSkillEffects,
   formatSummonBrief,
   formatWeaponStats,
@@ -35,6 +49,44 @@ const slotTopbar = document.getElementById('slot-topbar')
 const slotTabs = document.getElementById('slot-tabs')
 const slotBody = document.getElementById('slot-body')
 const slotToast = document.getElementById('slot-toast')
+const slotTooltip = document.getElementById('slot-tooltip')
+
+let activeTipTarget = null
+function hideTooltip() {
+  activeTipTarget = null
+  if (!slotTooltip) return
+  slotTooltip.classList.remove('visible')
+  slotTooltip.setAttribute('aria-hidden', 'true')
+}
+function positionTooltip(target) {
+  if (!slotTooltip || !target) return
+  const rect = target.getBoundingClientRect()
+  const vw = window.innerWidth || 400
+  const vh = window.innerHeight || 700
+  slotTooltip.style.left = '0px'
+  slotTooltip.style.top = '0px'
+  const tw = slotTooltip.offsetWidth || 200
+  const th = slotTooltip.offsetHeight || 40
+  let left = rect.left + rect.width / 2 - tw / 2
+  left = Math.max(6, Math.min(vw - tw - 6, left))
+  let top = rect.top - th - 6
+  if (top < 6) top = Math.min(vh - th - 6, rect.bottom + 6)
+  slotTooltip.style.left = `${Math.round(left)}px`
+  slotTooltip.style.top = `${Math.round(top)}px`
+}
+function showTooltipFor(target) {
+  if (!slotTooltip || !target) return
+  const tip = target.getAttribute('data-tip')
+  if (!tip) {
+    hideTooltip()
+    return
+  }
+  activeTipTarget = target
+  slotTooltip.textContent = tip
+  slotTooltip.setAttribute('aria-hidden', 'false')
+  positionTooltip(target)
+  slotTooltip.classList.add('visible')
+}
 
 let state = null
 let catalog = null
@@ -92,6 +144,24 @@ function opsMode() {
 
 function t(zh, ops) {
   return tr(opsMode(), zh, ops)
+}
+
+function spriteImg(src, cls) {
+  if (opsMode() || !src) return ''
+  return `<img class="sprite-img ${cls}" src="${esc(src)}" alt="" loading="lazy">`
+}
+
+const STAMINA_COST_BY_TIER = { 0: 0, 1: 4, 2: 6, 3: 8, 4: 10, 5: 12, 6: 15 }
+function raidStaminaCost(raid) {
+  if (!raid) return 0
+  if (typeof raid.staminaCost === 'number') return Math.max(0, Math.floor(raid.staminaCost))
+  return STAMINA_COST_BY_TIER[raid.tier ?? 0] ?? 0
+}
+
+function getStaminaInfo(p) {
+  const max = p?.stamina?.max ?? (100 + Math.min(100, Math.max(0, Math.floor(p?.rank || 1) - 1) * 2))
+  const cur = p?.stamina?.current ?? max
+  return { cur: Math.max(0, Math.floor(cur)), max: Math.max(1, Math.floor(max)) }
 }
 
 function showToast(text, tone = 'info') {
@@ -245,25 +315,148 @@ async function dispatch(action) {
 
 function renderUnitBuffPills(u, idx, isGuarding, ops) {
   const pills = []
-  if ((u.invincible || 0) > 0) pills.push(`<span class="buff-pill bp-invuln">${tr(ops, '无敌', 'INV')}${u.invincible}${tr(ops, '回', 'T')}</span>`)
-  if (isGuarding) pills.push(`<span class="buff-pill bp-guard">${tr(ops, '防-70%', 'GRD-70%')}</span>`)
+  const pill = (cls, text, tip) => `<span class="buff-pill ${cls}" data-tip="${esc(tip)}">${text}</span>`
+  if ((u.invincible || 0) > 0) {
+    pills.push(pill(
+      'bp-invuln',
+      `${tr(ops, '无敌', 'INV')}${u.invincible}${tr(ops, '回', 'T')}`,
+      tr(ops, `无敌护罩：免疫所有伤害，剩余 ${u.invincible} 回合`, `Invincible: ignores all damage (${u.invincible}T left)`)
+    ))
+  }
+  if (isGuarding) {
+    pills.push(pill(
+      'bp-guard',
+      tr(ops, '防-70%', 'GRD-70%'),
+      tr(ops, '防御状态：本回合受到的伤害降低 70%（不参与本回合普攻）', 'Guarding: -70% incoming damage this turn (skips normal attack)')
+    ))
+  }
   if (u.elemShield && u.elemShield.turns > 0) {
     const elLbl = elementLabel(u.elemShield.element)
-    pills.push(`<span class="buff-pill bp-elem-${esc(u.elemShield.element)}">${esc(elLbl)}${tr(ops, '盾', 'Shd')}-${Math.round((u.elemShield.reduce || 0) * 100)}% (${u.elemShield.turns}${tr(ops, '回', 'T')})</span>`)
+    const redPct = Math.round((u.elemShield.reduce || 0) * 100)
+    pills.push(pill(
+      `bp-elem-${esc(u.elemShield.element)}`,
+      `${esc(elLbl)}${tr(ops, '盾', 'Shd')}-${redPct}%`,
+      tr(ops, `${elLbl}属性盾：受到${elLbl}属性伤害降低 ${redPct}%，剩余 ${u.elemShield.turns} 回合`, `${elLbl} Shield: -${redPct}% ${elLbl} damage taken (${u.elemShield.turns}T left)`)
+    ))
   }
-  if ((u.shield || 0) > 0) pills.push(`<span class="buff-pill bp-shield">${tr(ops, '白盾', 'SHD')} ${fmtNum(u.shield)}</span>`)
-  if ((u.taunt || 0) > 0) pills.push(`<span class="buff-pill bp-taunt">${tr(ops, '嘲讽', 'TNT')} ${u.taunt}${tr(ops, '回', 'T')}</span>`)
-  if ((u.endure || 0) > 0) pills.push(`<span class="buff-pill bp-endure">${tr(ops, '免死', 'END')}×${u.endure}</span>`)
-  if ((u.evade || 0) > 0) pills.push(`<span class="buff-pill bp-evade">${tr(ops, '闪避', 'EVD')}×${u.evade}</span>`)
+  if ((u.shield || 0) > 0) {
+    pills.push(pill(
+      'bp-shield',
+      `${tr(ops, '白盾', 'SHD')}${fmtNum(u.shield)}`,
+      tr(ops, `白盾护罩：优先抵挡 ${Math.round(u.shield)} 点伤害，耗尽前不扣生命`, `White Shield: absorbs up to ${Math.round(u.shield)} damage before HP`)
+    ))
+  }
+  if ((u.taunt || 0) > 0) {
+    pills.push(pill(
+      'bp-taunt',
+      `${tr(ops, '嘲讽', 'TNT')}${u.taunt}`,
+      tr(ops, `嘲讽护卫：吸引敌方单体攻击与单体技能，剩余 ${u.taunt} 回合`, `Taunt: draws single-target enemy attacks (${u.taunt}T left)`)
+    ))
+  }
+  if ((u.endure || 0) > 0) {
+    pills.push(pill(
+      'bp-endure',
+      `${tr(ops, '免死', 'END')}×${u.endure}`,
+      tr(ops, `免死效果：受到致命伤害时保留 1 点生命（剩余 ${u.endure} 次）`, `Endure: survive lethal hit at 1 HP (${u.endure} left)`)
+    ))
+  }
+  if ((u.evade || 0) > 0) {
+    pills.push(pill(
+      'bp-evade',
+      `${tr(ops, '闪避', 'EVD')}×${u.evade}`,
+      tr(ops, `闪避护罩：完全规避下次敌方攻击（剩余 ${u.evade} 次）`, `Evade: completely dodge next enemy hit (${u.evade} left)`)
+    ))
+  }
   const hasWaterRegen = idx > 0 && u.element === 'water' && u.hp > 0
   if (hasWaterRegen || (u.debuffs || []).includes('regen')) {
-    pills.push(`<span class="buff-pill bp-regen">${tr(ops, '再生', 'Regen')}</span>`)
+    pills.push(pill(
+      'bp-regen',
+      tr(ops, '再生', 'Regen'),
+      hasWaterRegen
+        ? tr(ops, '潮汐再生：每回合结束自动回复 3% 最大生命', 'Tide Regen: restores 3% max HP each turn')
+        : buffTip('regen', ops)
+    ))
   }
   for (const db of u.debuffs || []) {
     if (db === 'regen') continue
-    pills.push(`<span class="buff-pill bp-debuff">${esc(buffLabel(db, ops))}</span>`)
+    pills.push(pill('bp-debuff', esc(buffLabel(db, ops)), buffTip(db, ops)))
   }
   return pills.join('')
+}
+
+function renderBossBuffPills(boss, subParts, ops) {
+  if (!boss) return ''
+  const pills = []
+  const pill = (cls, text, tip) => `<span class="buff-pill ${cls}" data-tip="${esc(tip)}">${text}</span>`
+  if ((subParts || []).some((sp) => sp.hp > 0 && sp.role === 'shield')) {
+    pills.push(pill(
+      'bp-guard',
+      tr(ops, '护盾翼-35%', 'Ward-35%'),
+      tr(ops, '存活的护盾子体为本体提供 35% 减伤，建议优先锁定子体击破', 'Living shield part reduces damage to main boss by 35%; focus it first')
+    ))
+  }
+  if ((boss.hitShield || 0) > 0) {
+    pills.push(pill(
+      'bp-taunt',
+      `${tr(ops, '计数盾', 'HitShd')}${boss.hitShield}`,
+      tr(ops, `计数盾（剩 ${boss.hitShield} 层）：单段伤害降低 60%，每次受击减少 1 层，击破后敌方易伤 2 回合`, `Hit Shield (${boss.hitShield} left): -60% damage per hit; breaks into 2T Vulnerable`)
+    ))
+  }
+  if (boss.defenseDown > 0) {
+    const p = pct(boss.defenseDown)
+    pills.push(pill(
+      'bp-evade',
+      `${tr(ops, '破甲', 'DEF-')}${p}`,
+      tr(ops, `防御下降 ${p}（上限 50%），提升我方对敌方造成的伤害`, `Defense reduced by ${p} (cap 50%), increasing your damage`)
+    ))
+  }
+  if (boss.attackDown > 0) {
+    const p = pct(boss.attackDown)
+    pills.push(pill(
+      'bp-evade',
+      `${tr(ops, '降攻', 'ATK-')}${p}`,
+      tr(ops, `攻击下降 ${p}（上限 50%），降低敌方造成的伤害`, `Attack reduced by ${p} (cap 50%), reducing enemy damage`)
+    ))
+  }
+  if (boss.vulnerable > 0) {
+    pills.push(pill(
+      'bp-invuln',
+      `${tr(ops, '易伤', 'VULN')}${boss.vulnerable}${tr(ops, '回', 'T')}`,
+      tr(ops, `易伤状态：受到的所有伤害提高 20%，剩余 ${boss.vulnerable} 回合`, `Vulnerable: takes +20% damage (${boss.vulnerable}T left)`)
+    ))
+  }
+  if (boss.noPotion > 0) {
+    pills.push(pill(
+      'bp-debuff',
+      `${tr(ops, '禁药', 'NO_RX')}${boss.noPotion}${tr(ops, '回', 'T')}`,
+      tr(ops, `禁止使用绿药与蓝药，剩余 ${boss.noPotion} 回合`, `Potions blocked (${boss.noPotion}T left)`)
+    ))
+  }
+  for (const bf of boss.buffs || []) {
+    pills.push(pill('bp-debuff', esc(buffLabel(bf, ops)), buffTip(bf, ops)))
+  }
+  return pills.length ? pills.join('') : `<span class="muted">${tr(ops, '无状态', 'No effects')}</span>`
+}
+
+function unitHoverSummary(u, idx, def, pre, r, ops) {
+  const lines = [`#${idx + 1} ${unitDisplayName(u, idx)} [${elementLabel(u.element)}]`]
+  lines.push(`${tr(ops, '攻击', 'ATK')} ${fmtNum(u.attack)} · ${tr(ops, '生命', 'HP')} ${fmtNum(u.hp)}/${fmtNum(u.maxHp)}${(u.shield || 0) > 0 ? ` (+${fmtNum(u.shield)})` : ''}`)
+  if (idx === 0) {
+    const mhW = pre?.mainhandUid ? (r.weapons || []).find((w) => w[0] === pre.mainhandUid) : null
+    const mhDef = mhW ? byId(catalog?.weapons, mhW[1]) : null
+    const mhInfo = mhDef && catalog?.mainhandOugi?.[mhDef.kind]
+      ? (['ultimate', 'primal', 'ancient_dragon', 'mastery_relic'].includes(mhDef.series)
+          ? catalog.mainhandOugi[mhDef.kind].upgraded
+          : catalog.mainhandOugi[mhDef.kind].base)
+      : null
+    if (mhInfo) lines.push(`${tr(ops, '主手', 'Main')}：${ops ? mhInfo.ops : mhInfo.zh}`)
+  } else if (def?.kit) {
+    lines.push(`${tr(ops, '被动1', 'P1')}：${ops ? def.kit.passives[0].ops : def.kit.passives[0].zh}`)
+    lines.push(`${tr(ops, '被动2', 'P2')}：${ops ? def.kit.passives[1].ops : def.kit.passives[1].zh}`)
+    lines.push(ops ? def.kit.ougiBonus.ops : def.kit.ougiBonus.zh)
+  }
+  lines.push(tr(ops, '点击展开技能操作面板', 'Click to expand skill panel'))
+  return lines.join('\n')
 }
 
 function computeBossStatusMeta(b, bossRaid, ops) {
@@ -358,40 +551,62 @@ function renderTopbar() {
   const ops = opsMode()
   const auraPct = Math.round((state.aura || 0) * 100)
   const raidName = b.activeRaidId ? raidLabel(b.activeRaidId) : t('待命', 'Idle')
-  const structKey = `${ops ? 1 : 0}|${p.sleeping ? 1 : 0}`
+  const st = getStaminaInfo(p)
+  const tonics = p.materials?.stamina_tonic || 0
+  const canDrink = tonics > 0 && st.cur < st.max + 50
+  const structKey = `${ops ? 1 : 0}|${p.sleeping ? 1 : 0}|${p.unlockedStage}|${canDrink ? 1 : 0}`
   if (structKey !== lastTopbarStruct || !slotTopbar.querySelector('[data-tb="rank"]')) {
     lastTopbarStruct = structKey
     slotTopbar.innerHTML = `
-      <div class="topbar-info">
-        <span class="badge badge-info mono" data-tb="rank"></span>
-        <span class="badge topbar-raid" data-tb="raid"></span>
-        <span class="badge badge-good" data-tb="aura"></span>
-        <span class="badge badge-warn mono" data-tb="chests"></span>
+      <div class="topbar-row">
+        <div class="topbar-info">
+          <span class="badge badge-info mono" data-tb="rank">${spriteImg(getRankBadgeSprite(p.unlockedStage), 'sprite-badge')}<span data-tb="rank-txt"></span></span>
+          <span class="badge topbar-raid" data-tb="raid"></span>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn btn-xs ${ops ? 'btn-active' : ''}" data-act="toggle-ops" title="${t('切换低调伪装模式', 'Toggle monochrome ops disguise')}">${ops ? 'Ops' : t('伪装', 'Ops')}</button>
+          <button class="btn btn-xs ${p.sleeping ? 'btn-active' : ''}" data-act="toggle-sleep" title="${t('休眠时暂停战斗与补给园并隐藏状态栏', 'Pause ticks and hide status bar')}">${p.sleeping ? t('唤醒', 'Wake') : t('休眠', 'Sleep')}</button>
+        </div>
       </div>
-      <div class="topbar-actions">
-        <button class="btn btn-xs ${ops ? 'btn-active' : ''}" data-act="toggle-ops" title="${t('切换低调伪装模式', 'Toggle monochrome ops disguise')}">${ops ? 'Ops' : t('伪装', 'Ops')}</button>
-        <button class="btn btn-xs ${p.sleeping ? 'btn-active' : ''}" data-act="toggle-sleep" title="${t('休眠时暂停战斗与补给园并隐藏状态栏', 'Pause ticks and hide status bar')}">${p.sleeping ? t('唤醒', 'Wake') : t('休眠', 'Sleep')}</button>
+      <div class="topbar-meta">
+        <span class="badge mono" data-tb="stamina"></span>
+        ${canDrink ? `<button class="btn btn-xs" data-act="stamina-drink" data-tb="tonic-btn" title="${t('饮用1瓶体力药剂，回复50点体力', 'Drink 1 energy tonic (+50)')}"></button>` : ''}
+        <span class="badge badge-good" data-tb="aura"></span>
+        <button class="badge badge-warn badge-btn mono" data-tab="gacha" data-tb="chests"></button>
       </div>`
   }
   const rankEl = slotTopbar.querySelector('[data-tb="rank"]')
+  const rankTxtEl = slotTopbar.querySelector('[data-tb="rank-txt"]')
   const raidEl = slotTopbar.querySelector('[data-tb="raid"]')
+  const stamEl = slotTopbar.querySelector('[data-tb="stamina"]')
+  const tonicBtn = slotTopbar.querySelector('[data-tb="tonic-btn"]')
   const auraEl = slotTopbar.querySelector('[data-tb="aura"]')
   const chestEl = slotTopbar.querySelector('[data-tb="chests"]')
+  if (rankTxtEl) rankTxtEl.textContent = `Lv.${p.rank}·S${p.unlockedStage}`
   if (rankEl) {
-    rankEl.textContent = `Lv.${p.rank}·S${p.unlockedStage}`
-    rankEl.title = `${t('等级', 'Rank')} ${p.rank} · ${t('阶段', 'Stage')} S${p.unlockedStage} · ${t('经验', 'XP')} ${p.xp}/${Math.round(400 * Math.pow(Math.max(1, p.rank), 1.65))}`
+    rankEl.dataset.tip = `${t('等级', 'Rank')} ${p.rank} · ${t('阶段', 'Stage')} S${p.unlockedStage}\n${t('经验', 'XP')} ${p.xp}/${Math.round(400 * Math.pow(Math.max(1, p.rank), 1.65))}`
   }
   if (raidEl) {
     raidEl.textContent = `${raidName}${b.activeRaidId ? ` T${b.turn}` : ''}`
-    raidEl.title = b.activeRaidId ? `${raidName} · ${t('回合', 'Turn')} ${b.turn}` : t('当前未在战斗中', 'Idle')
+    raidEl.dataset.tip = b.activeRaidId ? `${raidName} · ${t('第', 'Turn ')}${b.turn}${t('回合', '')}` : t('当前未在战斗中', 'Idle')
+  }
+  if (stamEl) {
+    const low = st.cur < 10
+    stamEl.className = `badge mono ${low ? 'badge-warn' : ''}`
+    stamEl.textContent = `${t('体力', 'EN')} ${st.cur}/${st.max}`
+    stamEl.dataset.tip = t(`体力 ${st.cur}/${st.max}\n充足时：金/经 +20%、材料掉落 +25%\n不足时：仍可继续刷，收益减半\n每 3 分钟回复 1 点，专注与任务完成也会回复`, `Energy ${st.cur}/${st.max}\nBoosted: +20% gold/XP, +25% mats\nLow: farming continues at 50% rewards`)
+  }
+  if (tonicBtn) {
+    tonicBtn.textContent = `+50 (${tonics})`
+    tonicBtn.dataset.tip = t(`饮用 1 瓶体力药剂，回复 50 点体力（库存 ${tonics}）`, `Drink 1 energy tonic (+50 EN, stock ${tonics})`)
   }
   if (auraEl) {
     auraEl.textContent = `${t('专注', 'Aura')}+${auraPct}%`
-    auraEl.title = t(`活跃 Worktree 专注加成：战斗速度 +${auraPct}%，掉率 +${Math.round(auraPct * 0.25)}%`, `Active Worktree aura: speed +${auraPct}%, drop +${Math.round(auraPct * 0.25)}%`)
+    auraEl.dataset.tip = t(`活跃 Worktree 专注加成\n战斗速度 +${auraPct}% · 掉率 +${Math.round(auraPct * 0.25)}%`, `Active Worktree aura\nBattle speed +${auraPct}% · Drop +${Math.round(auraPct * 0.25)}%`)
   }
   if (chestEl) {
-    chestEl.textContent = `${p.focusChests}${t('匣', 'q')}`
-    chestEl.title = t(`祈愿宝箱：${p.focusChests}（前往祈愿页抽取）`, `Focus crates: ${p.focusChests} (use in Queue tab)`)
+    chestEl.textContent = `${t('宝箱', 'Crates')} ${p.focusChests}`
+    chestEl.dataset.tip = t(`专注宝箱 ${p.focusChests} 个，点击前往祈愿抽取`, `${p.focusChests} focus crates — click to open Queue`)
   }
 }
 
@@ -455,6 +670,11 @@ function renderBattleTab() {
   }).join('')
 
   const selRaid = byId(raids, selectedRaidId)
+  const stInfo = getStaminaInfo(p)
+  const selCost = raidStaminaCost(selRaid)
+  const staminaHintHtml = selCost > 0 && stInfo.cur < selCost
+    ? `<div class="raid-hint" style="margin-top:5px">${t(`该副本需 ${selCost} 体力（当前 ${stInfo.cur}），仍可刷但收益减半。`, `Needs ${selCost} EN (have ${stInfo.cur}); farming continues at 50% rewards.`)}</div>`
+    : ''
   const curLayer = Math.max(1, b.tribulationLayer || 1)
   const bestLayer = Math.max(0, b.tribulationBestLayer || 0)
   const maxSelectableLayer = Math.max(1, bestLayer + 1)
@@ -493,18 +713,7 @@ function renderBattleTab() {
   const bossHpPct = boss ? Math.max(0, Math.min(100, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100))) : 0
   const subParts = b.subParts || []
   const targetIdx = b.targetIndex || 0
-  const hasShieldSub = subParts.some((sp) => sp.hp > 0 && sp.role === 'shield')
-  const bossBuffs = boss
-    ? [
-        hasShieldSub ? t('护盾翼减伤-35%', 'Ward -35%') : '',
-        boss.hitShield > 0 ? `${t('计数盾', 'HitShd')} ${boss.hitShield}${t('层', '')}` : '',
-        boss.defenseDown > 0 ? `${t('破甲', 'DEF-')} ${pct(boss.defenseDown)}` : '',
-        boss.attackDown > 0 ? `${t('降攻', 'ATK-')} ${pct(boss.attackDown)}` : '',
-        boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}${t('回', 'T')}` : '',
-        boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}${t('回', 'T')}` : '',
-        ...(boss.buffs || []).map((bf) => buffLabel(bf, ops))
-      ].filter(Boolean)
-    : []
+  const bossBuffsHtml = renderBossBuffPills(boss, subParts, ops)
 
   const hpTriggers = bossRaid?.hpTriggers || []
   const triggeredMarks = b.triggeredHpMarks || []
@@ -523,7 +732,7 @@ function renderBattleTab() {
         const dead = sp.hp <= 0
         return `<button class="subpart-card ${isTgt ? 'targeted' : ''} ${dead ? 'dead' : ''}" data-act="battle-target" data-target="${i + 1}" data-live="sub-card-${i}" ${dead ? 'disabled' : ''}>
           <div class="row-between-nowrap">
-            <strong class="ellipsis">${esc(ops ? sp.opsName : sp.name)}</strong>
+            <span class="row-nowrap ellipsis" style="gap:4px">${spriteImg(getSubPartSprite(sp.id, sp.role), 'sprite-sub')}<strong class="ellipsis">${esc(ops ? sp.opsName : sp.name)}</strong></span>
             <span class="muted mono nowrap" data-live="sub-tgt-${i}">${dead ? t('已击破', 'Down') : isTgt ? t('锁定', 'TGT') : roleLabel(sp.role)}</span>
           </div>
           <div class="bar"><div class="bar-fill bar-boss" data-live="sub-bar-${i}" style="width:${spPct}%"></div></div>
@@ -544,19 +753,24 @@ function renderBattleTab() {
     ? `
       <div class="card boss-card el-${esc(boss.element)}" data-live="boss-card">
         <span class="fx-float-tag mono" data-live="boss-float"></span>
-        <div class="row-between-nowrap">
-          <div class="row-nowrap ellipsis" style="gap:4px">
-            <strong class="ellipsis">${esc(labelOf(bossRaid, ops, b.activeRaidId))}${bossRaid?.endless ? ` L${curLayer}` : ''}</strong>
-            <span class="badge el-badge-${esc(boss.element)}">${esc(elementLabel(boss.element))}</span>
-            ${phaseTotal > 1 ? `<span class="phase-pill mono" data-live="boss-phase">P${phaseNow}/${phaseTotal}</span>` : ''}
-            ${subParts.length ? `<button class="btn btn-xs ${targetIdx === 0 ? 'btn-primary' : ''}" data-act="battle-target" data-target="0" data-live="boss-main-tgt">${targetIdx === 0 ? t('锁定本体', 'Main TGT') : t('切本体', 'Main')}</button>` : ''}
+        <div class="boss-head">
+          ${spriteImg(getBossSprite(b.activeRaidId, boss.element), 'sprite-boss')}
+          <div style="min-width:0;flex:1">
+            <div class="row-between-nowrap">
+              <div class="row-nowrap ellipsis" style="gap:4px">
+                <strong class="ellipsis">${esc(labelOf(bossRaid, ops, b.activeRaidId))}${bossRaid?.endless ? ` L${curLayer}` : ''}</strong>
+                <span class="badge el-badge-${esc(boss.element)}">${esc(elementLabel(boss.element))}</span>
+                ${phaseTotal > 1 ? `<span class="phase-pill mono" data-live="boss-phase">P${phaseNow}/${phaseTotal}</span>` : ''}
+                ${subParts.length ? `<button class="btn btn-xs ${targetIdx === 0 ? 'btn-primary' : ''}" data-act="battle-target" data-target="0" data-live="boss-main-tgt">${targetIdx === 0 ? t('锁定本体', 'Main TGT') : t('切本体', 'Main')}</button>` : ''}
+              </div>
+              <div class="mono nowrap" data-live="boss-hp-txt">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
+            </div>
+            <div class="boss-hp-wrap"><div class="bar-stage-hp"><div class="bar-ghost" data-live="boss-hp-ghost" style="width:${bossHpPct}%"></div><div class="bar-fill bar-boss" data-live="boss-hp-bar" style="width:${bossHpPct}%"></div></div>${hpTicksHtml}</div>
+            <div class="row-between" style="gap:6px">
+              <div class="pips nowrap" data-live="boss-pips" data-tip="${esc(t('Boss 充能格：满格时触发充能大招预警', 'Boss charge pips: triggers charge omen when full'))}">${t('充能', 'Chg')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
+              <div class="boss-buffs-wrap" data-live="boss-buffs">${bossBuffsHtml}</div>
+            </div>
           </div>
-          <div class="mono nowrap" data-live="boss-hp-txt">${fmtNum(boss.hp)}/${fmtNum(boss.maxHp)} (${bossHpPct}%)</div>
-        </div>
-        <div class="boss-hp-wrap"><div class="bar-stage-hp"><div class="bar-ghost" data-live="boss-hp-ghost" style="width:${bossHpPct}%"></div><div class="bar-fill bar-boss" data-live="boss-hp-bar" style="width:${bossHpPct}%"></div></div>${hpTicksHtml}</div>
-        <div class="row-between-nowrap" style="gap:8px">
-          <div class="pips nowrap" data-live="boss-pips">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
-          <div class="muted ellipsis" data-live="boss-buffs">${bossBuffs.length ? esc(bossBuffs.join(' · ')) : t('无状态', 'No effects')}</div>
         </div>
         ${subPartsHtml}
         ${statusSlotHtml}
@@ -576,10 +790,10 @@ function renderBattleTab() {
   const controlBar = `
     <div class="card">
       <div class="grid-4">
-        <button class="btn btn-sm ${b.faEnabled ? 'btn-active' : ''}" data-act="toggle-fa" title="${t('开启后自动施放技能并推进回合', 'Auto-cast skills and advance turns')}">${t('自动', 'Auto')}:${b.faEnabled ? t('开', 'ON') : t('关', 'OFF')}</button>
-        <button class="btn btn-sm ${curSpeed !== 1 ? 'btn-active' : ''}" data-act="cycle-speed" title="${t('切换战斗速度: 0.25× / 0.5× / 1× / 2× / 3×', 'Cycle speed: 0.25x / 0.5x / 1x / 2x / 3x')}">${t('速度', 'Spd')}:${curSpeed}×</button>
-        <button class="btn btn-sm ${b.holdOugi ? 'btn-active' : ''}" data-act="toggle-hold" title="${t('留槽可攒满多人必杀一起触发连锁', 'Hold burst gauges to sync chains')}">${b.holdOugi ? t('必杀:留', 'Bst:Hold') : t('必杀:放', 'Bst:Auto')}</button>
-        <button class="btn btn-sm ${b.guardAllQueued ? 'btn-active' : ''}" data-act="guard-all" data-live="guard-all-btn" ${!boss || b.result ? 'disabled' : ''} title="${t('下回合全队防御，受到伤害降低 70%', 'Guard all units next turn (-70% dmg)')}">${b.guardAllQueued ? t('已全防', 'Guarded') : t('全队防', 'Guard')}</button>
+        <button class="btn btn-sm ${b.faEnabled ? 'btn-active' : ''}" data-act="toggle-fa" data-tip="${esc(t('开启后自动施放技能、召唤并推进回合', 'Auto-cast skills, summons and advance turns'))}">${t('自动', 'Auto')}:${b.faEnabled ? t('开', 'ON') : t('关', 'OFF')}</button>
+        <button class="btn btn-sm ${curSpeed !== 1 ? 'btn-active' : ''}" data-act="cycle-speed" data-tip="${esc(t('点击切换战斗速度：0.25× / 0.5× / 1× / 2× / 3×', 'Cycle speed: 0.25x / 0.5x / 1x / 2x / 3x'))}">${t('速度', 'Spd')}:${curSpeed}×</button>
+        <button class="btn btn-sm ${b.holdOugi ? 'btn-active' : ''}" data-act="toggle-hold" data-tip="${esc(t('留槽可攒满多人 100% 能量，解除后一起触发连锁必杀', 'Hold burst gauges to trigger multi-unit chains'))}">${b.holdOugi ? t('必杀:留', 'Bst:Hold') : t('必杀:放', 'Bst:Auto')}</button>
+        <button class="btn btn-sm ${b.guardAllQueued ? 'btn-active' : ''}" data-act="guard-all" data-live="guard-all-btn" ${!boss || b.result ? 'disabled' : ''} data-tip="${esc(t('下回合全队防御，受到伤害降低 70%（应对 Boss 全体大招）', 'Guard all units next turn (-70% dmg vs AOE)'))}">${b.guardAllQueued ? t('已全防', 'Guarded') : t('全队防', 'Guard')}</button>
       </div>
     </div>`
 
@@ -593,12 +807,13 @@ function renderBattleTab() {
     const chgReady = u.charge >= 100
     const def = idx === 0 ? byId(catalog?.classes, u.id) : byId(catalog?.allies, u.id)
     const skills = def?.skills || []
-    const canManual = !b.faEnabled && boss && !b.result && u.hp > 0
+    const canActUnit = Boolean(boss && !b.result && u.hp > 0)
+    const canManual = !b.faEnabled && canActUnit
     const isGuarding = Boolean((u.guard || b.guardAllQueued) && u.hp > 0)
     const isActingUnit = b.lastAction?.kind === 'skill' && b.lastAction.unitIndex === idx
     const isDrawerOpen = battleInspectUnit === idx
 
-    const skillChipsHtml = skills.map((sk, sIdx) => {
+    const skillBoxesHtml = skills.map((sk, sIdx) => {
       const cd = u.skillCds?.[sIdx] || 0
       const skName = labelOf(sk, ops, sk.id)
       const shortName = ops ? skName.split(' ')[0] : skName
@@ -606,48 +821,59 @@ function renderBattleTab() {
       const effTxt = formatSkillEffects(sk.effects, ops)
       const castingCls = isActingUnit && b.lastAction.skillIndex === sIdx ? 'skill-casting' : ''
       const inspCls = isDrawerOpen && battleInspectSkill === sIdx ? 'is-inspected' : ''
-      const title = `${skName} (CD ${sk.cd}${t('回', 'T')}${cd > 0 ? ` · ${t('剩', 'CD')} ${cd}` : ` · ${t('就绪', 'Ready')}`})：${effTxt}`
+      const tip = `${skName} (CD ${sk.cd}${t('回', 'T')}${cd > 0 ? ` · ${t('冷却剩', 'CD')} ${cd}` : ` · ${t('就绪', 'Ready')}`})\n${effTxt}`
       const actName = canManual && cd === 0 ? 'cast-skill' : 'inspect-battle-skill'
-      return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'} ${castingCls} ${inspCls}" data-act="${actName}" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
+      return `<button class="skill-box skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'} ${castingCls} ${inspCls}" data-act="${actName}" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" data-tip="${esc(tip)}">${spriteImg(getSkillSprite(sk), 'sprite-skill-box')}<span class="skill-box-lbl">${esc(shortName)}</span><span class="skill-box-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
     }).join('')
 
-    const rightHeadHtml = canManual
-      ? `<button class="btn btn-xs ${isGuarding ? 'btn-active' : ''}" data-act="guard-unit" data-unit="${idx}">${isGuarding ? t('防-70%', 'GRD') : t('防御', 'Guard')}</button>`
-      : isGuarding
-        ? `<span class="guard-pill" data-live="u-guard-${idx}">${t('防-70%', 'GRD-70%')}</span>`
-        : `<span class="mono muted" data-live="u-hp-pct-${idx}" style="font-size:10.5px">${hpRatio}%</span>`
+    const guardTip = isGuarding
+      ? t('当前防御中：本回合受到伤害降低 70%（点击取消）', 'Guarding: -70% incoming damage this turn (click to cancel)')
+      : t('防御：本回合受到的伤害降低 70%（不参与本回合普攻）', 'Guard: -70% incoming damage this turn (skips normal attack)')
+    const guardBoxHtml = `<button class="skill-box skill-guard ${isGuarding ? 'is-guarding' : ''}" data-act="guard-unit" data-unit="${idx}" data-live="u-guard-btn-${idx}" ${canActUnit ? '' : 'disabled'} data-tip="${esc(guardTip)}"><span class="guard-icon-glyph">🛡</span><span class="skill-box-lbl">${isGuarding ? t('防-70%', 'GRD') : t('防御', 'Guard')}</span></button>`
 
     const buffPillsHtml = renderUnitBuffPills(u, idx, isGuarding, ops)
     const chargeText = `${u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`}${chgReady ? (u.charge >= 200 ? '⚡⚡' : '⚡') : ''}`
     const hpMeterHtml = shieldVal > 0
       ? `${fmtNum(u.hp)}<span class="shield-num">+${fmtNum(shieldVal)}</span>`
       : `${fmtNum(u.hp)}/${fmtNum(u.maxHp)}`
+    const unitTip = unitHoverSummary(u, idx, def, pre, r, ops)
 
     return `
       <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''} ${isActingUnit ? 'unit-acting' : ''} ${isGuarding ? 'unit-guarding' : ''} ${isDrawerOpen ? 'unit-selected' : ''}" data-live="u-card-${idx}">
         <span class="fx-float-tag mono" data-live="u-float-${idx}"></span>
-        <div class="unit-card-head">
-          <button class="unit-head-btn" data-act="toggle-battle-unit" data-unit="${idx}" title="${t('点击查看或手动施放技能', 'Inspect or cast unit skills')}">
-            <span class="unit-ord mono">#${idx + 1}</span>
-            <strong class="ellipsis">${esc(unitDisplayName(u, idx))}</strong>
-            <span class="unit-el el-badge-${esc(u.element)}">${esc(elementLabel(u.element))}</span>
-          </button>
-          ${rightHeadHtml}
-        </div>
-        <div class="meter-grid">
-          <div class="meter-row">
-            <span class="meter-lbl">${t('生命', 'HP')}</span>
-            <div class="bar bar-hp-stack grow"><div class="bar-ghost" data-live="u-hp-ghost-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-hp" data-live="u-hp-bar-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-shield" data-live="u-shd-bar-${idx}" style="width:${shdBarPct}%"></div></div>
-            <span class="meter-val mono" data-live="u-hp-txt-${idx}">${hpMeterHtml}</span>
+        <div class="unit-top-row">
+          <div class="unit-avatar-col">
+            <button class="unit-avatar-btn" data-act="toggle-battle-unit" data-unit="${idx}" data-tip="${esc(unitTip)}">
+              <span class="unit-avatar-ord mono">#${idx + 1}</span>
+              ${spriteImg(idx === 0 ? getClassSprite(u.id) : getAllySprite(u.id, u.element), 'sprite-unit')}
+              <span class="unit-avatar-el el-badge-${esc(u.element)}">${esc(elementLabel(u.element))}</span>
+            </button>
           </div>
-          <div class="meter-row">
-            <span class="meter-lbl">${t('必杀', 'Bst')}</span>
-            <div class="bar grow"><div class="bar-fill bar-charge ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-bar-${idx}" style="width:${chgRatio}%"></div></div>
-            <span class="meter-val mono ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-txt-${idx}">${chargeText}</span>
+          <div class="unit-vitals">
+            <div class="unit-card-head">
+              <button class="unit-head-btn ellipsis" data-act="toggle-battle-unit" data-unit="${idx}" data-tip="${esc(unitTip)}">
+                <strong class="ellipsis">${esc(unitDisplayName(u, idx))}</strong>
+              </button>
+              <span class="mono muted nowrap" data-live="u-hp-pct-${idx}" style="font-size:10px">${hpRatio}%</span>
+            </div>
+            <div class="unit-meter-line">
+              <div class="unit-meter-meta">
+                <span class="muted">${t('血量', 'HP')}</span>
+                <span class="mono" data-live="u-hp-txt-${idx}">${hpMeterHtml}</span>
+              </div>
+              <div class="bar bar-hp-stack"><div class="bar-ghost" data-live="u-hp-ghost-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-hp" data-live="u-hp-bar-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-shield" data-live="u-shd-bar-${idx}" style="width:${shdBarPct}%"></div></div>
+            </div>
+            <div class="unit-meter-line">
+              <div class="unit-meter-meta">
+                <span class="muted">${t('能量', 'Bst')}</span>
+                <span class="mono ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-txt-${idx}">${chargeText}</span>
+              </div>
+              <div class="bar"><div class="bar-fill bar-charge ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-bar-${idx}" style="width:${chgRatio}%"></div></div>
+            </div>
           </div>
         </div>
-        <div class="skill-chip-row">${skillChipsHtml}</div>
         <div class="unit-buff-bar" data-live="u-buffs-${idx}">${buffPillsHtml}</div>
+        <div class="skill-box-row">${skillBoxesHtml}${guardBoxHtml}</div>
       </div>`
   }).join('')
 
@@ -742,12 +968,12 @@ function renderBattleTab() {
           <span class="muted mono" data-live="cons-stock">${boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}${t('回', 'T')}` : `${t('库存', 'Stock')} ${t('绿', 'G')}${p.potionPool.green}/${t('蓝', 'B')}${p.potionPool.blue}`}</span>
         </div>
         <div class="row-between-nowrap" style="margin-bottom:5px">
-          <span><strong>${t('绿药 (+50%单体)', 'Green (+50% 1)')}</strong> <span class="muted mono" data-live="cons-green-left">${b.potionsLeft.green}/2</span></span>
+          <span>${spriteImg(getConsumableSprite('green'), 'sprite-ico')} <strong>${t('绿药 (+50%单体)', 'Green (+50% 1)')}</strong> <span class="muted mono" data-live="cons-green-left">${b.potionsLeft.green}/2</span></span>
           <button class="btn btn-xs" data-act="potion-green" data-live="cons-green-btn" ${greenDisabled ? 'disabled' : ''}>${t('急救最低血', 'Heal Lowest')}</button>
         </div>
         ${b.units?.length ? `<div class="grid-4" style="margin-bottom:6px">${greenTargetBtns}</div>` : ''}
         <div class="row-between-nowrap">
-          <span><strong>${t('蓝药 (+40%全队)', 'Blue (+40% All)')}</strong> <span class="muted mono" data-live="cons-blue-left">${b.potionsLeft.blue}/1</span></span>
+          <span>${spriteImg(getConsumableSprite('blue'), 'sprite-ico')} <strong>${t('蓝药 (+40%全队)', 'Blue (+40% All)')}</strong> <span class="muted mono" data-live="cons-blue-left">${b.potionsLeft.blue}/1</span></span>
           <button class="btn btn-xs" data-act="potion-blue" data-live="cons-blue-btn" ${blueDisabled ? 'disabled' : ''}>${t('全队治疗', 'Heal Squad')}</button>
         </div>
       </div>`
@@ -763,7 +989,14 @@ function renderBattleTab() {
         const chips = [
           `<span class="loot-chip mono">${t('金币', 'Gold')} +${loot.gold}</span>`,
           `<span class="loot-chip mono">${t('经验', 'XP')} +${loot.xp}</span>`,
-          `<span class="loot-chip">${esc(matLabel(loot.materialId, ops))} <strong class="mono">×${loot.materialAmount}</strong></span>`,
+          ...(loot.materialAmount > 0
+            ? [`<span class="loot-chip">${esc(matLabel(loot.materialId, ops))} <strong class="mono">×${loot.materialAmount}</strong></span>`]
+            : [`<span class="loot-chip muted">${t('未掉材料', 'No mat drop')}</span>`]),
+          ...(loot.staminaMode === 'low'
+            ? [`<span class="loot-chip muted">${t('低体力减半', 'Low EN 50%')}</span>`]
+            : loot.staminaSpent > 0
+              ? [`<span class="loot-chip mono">${t('体力', 'EN')} -${loot.staminaSpent}</span>`]
+              : []),
           ...(wDef
             ? [`<span class="loot-chip ${wRar === 'ssr' && !loot.weaponSalvaged ? 'loot-hi' : ''}"><span class="rar-tag rar-${esc(wRar)} mono">${esc(wRar.toUpperCase())}</span>${esc(labelOf(wDef, ops, wDef.id))}${loot.weaponSalvaged ? ` (${t('已分解', 'Scrap')})` : ''}</span>`]
             : []),
@@ -799,12 +1032,13 @@ function renderBattleTab() {
         <button class="btn btn-sm" data-act="raid-stop" ${!b.activeRaidId ? 'disabled' : ''}>${t('撤退', 'Stop')}</button>
       </div>
       ${specialRaidHint}
+      ${staminaHintHtml}
       ${nextHint}
     </div>
     ${bossCard}
     ${vsBarHtml}
     ${controlBar}
-    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}${b.guardAllQueued ? ` <span class="guard-pill">${t('全队防-70%', 'Guard All')}</span>` : ''}</span><span class="muted">${b.faEnabled ? t('点名称/技能看详情', 'Click unit/skill') : t('点就绪技能直放', 'Click ready skill')}</span></div><div class="squad-list">${unitCards}</div>${battleDrawerHtml}</div>` : ''}
+    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}${b.guardAllQueued ? ` <span class="guard-pill">${t('全队防-70%', 'Guard All')}</span>` : ''}</span><span class="muted">${b.faEnabled ? t('悬浮看说明 · 点头像操作', 'Hover for info') : t('悬浮看说明 · 点技能施放', 'Hover info · click to cast')}</span></div><div class="squad-grid">${unitCards}</div>${battleDrawerHtml}</div>` : ''}
     ${turnBtn}
     ${manualSummonHtml}
     ${lootCardHtml}
@@ -857,7 +1091,7 @@ function renderGridTab() {
     ougi: t('优先伤害上限、真伤与必杀增益武器', 'Prioritize cap, true damage and burst')
   }
   const autoBtns = AUTO_GRID_MODES.map((m) =>
-    `<button class="btn btn-xs" data-act="auto-grid" data-mode="${m.id}" title="${esc(autoTips[m.id] || '')}">${esc(ops ? m.ops : m.zh)}</button>`
+    `<button class="btn btn-xs" data-act="auto-grid" data-mode="${m.id}" data-tip="${esc(autoTips[m.id] || '')}">${esc(ops ? m.ops : m.zh)}</button>`
   ).join('')
 
   const classOpts = (catalog?.classes || []).map((c) => {
@@ -879,7 +1113,7 @@ function renderGridTab() {
       const skName = labelOf(sk, ops, sk.id)
       const effTxt = formatSkillEffects(sk.effects, ops)
       const selectedCls = isOpen && inspectSkillIdx === idx ? 'is-inspected' : ''
-      return `<button class="skill-chip skill-${esc(sk.color)} ${selectedCls}" data-act="toggle-inspect-unit" data-key="${unitKey}" data-skill="${idx}" title="${esc(`${skName} (CD ${sk.cd}${t('回', 'T')})：${effTxt}`)}"><span class="skill-chip-txt">${esc(skName)}</span></button>`
+      return `<button class="skill-chip skill-${esc(sk.color)} ${selectedCls}" data-act="toggle-inspect-unit" data-key="${unitKey}" data-skill="${idx}" data-tip="${esc(`${skName} (CD ${sk.cd}${t('回', 'T')})\n${effTxt}`)}"><span class="skill-chip-txt">${esc(skName)}</span></button>`
     }).join('')
     const detailRows = isOpen
       ? `<div class="skill-detail-box">
@@ -958,6 +1192,7 @@ function renderGridTab() {
     const statTxt = formatWeaponStats(curMainDef.stats, ops)
     return `
       <button class="wgrid-main-banner el-${esc(curMainDef.element)} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="main">
+        ${spriteImg(getWeaponSprite(curMainDef.id, curMainDef.series, curMainDef.kind, curMainDef.rarity), 'sprite-wpn-lg')}
         <div style="min-width:0;flex:1">
           <div class="row-nowrap" style="gap:4px">
             <span class="badge nowrap">${t('主手', 'MAIN')}</span>
@@ -990,12 +1225,15 @@ function renderGridTab() {
     const statTxt = formatWeaponStats(def.stats, ops)
     const tip = `[${rar.toUpperCase()} · ${seriesTxt}] ${weaponLabel(defId)} ${star}★ SLv${slv} · ${t('攻', 'ATK')}${def.attack}${statTxt !== '-' ? ` · ${statTxt}` : ''}`
     return `
-      <button class="wgrid-tile el-${esc(def.element)} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}" title="${esc(tip)}">
+      <button class="wgrid-tile el-${esc(def.element)} ${isSelected ? 'selected' : ''}" data-act="select-grid-slot" data-slot="${slotKey}" data-tip="${esc(tip)}">
         <div class="wgrid-top">
           <span class="mono">#${slotIdx + 1}</span>
           <span class="wgrid-top-r"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="wgrid-el">${esc(elementLabel(def.element))}</span></span>
         </div>
-        <div class="wgrid-name">${esc(weaponLabel(defId))}</div>
+        <div class="row-nowrap" style="width:100%;gap:4px">
+          ${spriteImg(getWeaponSprite(def.id, def.series, def.kind, def.rarity), 'sprite-wpn-sm')}
+          <div class="wgrid-name">${esc(weaponLabel(defId))}</div>
+        </div>
         <div class="wgrid-series">${esc(seriesTxt)} · ${esc(kindTxt)}</div>
         <div class="wgrid-meta mono"><span>${star}★ Lv${slv}</span><span>${t('攻', 'A')}${def.attack}</span></div>
       </button>`
@@ -1537,7 +1775,7 @@ function renderForgeTab() {
     return `
       <div class="stat-box">
         <div class="row-between-nowrap" style="margin-bottom:3px">
-          <span class="stat-label">${t('地块', 'Plot')} ${i + 1}</span>
+          <span class="row-nowrap" style="gap:4px">${spriteImg(getFarmPlotSprite({ ...plot, durationMs: def?.durationMs }), 'sprite-farm')}<span class="stat-label">${t('地块', 'Plot')} ${i + 1}</span></span>
           <span class="mono muted" data-farm-pct="${i}">${pctDone}%</span>
         </div>
         <div class="bar" style="margin-bottom:4px"><div class="bar-fill bar-hp" data-farm-bar="${i}" style="width:${pctDone}%"></div></div>
@@ -1651,14 +1889,19 @@ function renderVaultTab() {
         const firstUnlocked = srcs.find((rd) => rd.stage <= p.unlockedStage)
         const srcTxt = srcs.length
           ? srcs.slice(0, 2).map((rd) => labelOf(rd, ops, rd.id)).join(' / ') + (srcs.length > 2 ? ` +${srcs.length - 2}` : '')
-          : k === 'awakening_fragment'
-            ? t('后台补给园 / 星尘商店', 'Garden / Dust shop')
-            : k === 'weapon_scrap'
-              ? t('武器分解 / 商店', 'Salvage / Shop')
-              : t('商店兑换', 'Shop')
-        const goBtn = firstUnlocked
-          ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>`
-          : ''
+          : k === 'stamina_tonic'
+            ? t('商店兑换 / 饮用恢复50体力', 'Shop / Drink for +50 EN')
+            : k === 'awakening_fragment'
+              ? t('后台补给园 / 星尘商店', 'Garden / Dust shop')
+              : k === 'weapon_scrap'
+                ? t('武器分解 / 商店', 'Salvage / Shop')
+                : t('商店兑换', 'Shop')
+        const stInfo = getStaminaInfo(p)
+        const goBtn = k === 'stamina_tonic'
+          ? `<button class="btn btn-xs btn-primary" data-act="stamina-drink" ${stInfo.cur >= stInfo.max + 50 ? 'disabled' : ''}>${t('饮用+50', 'Drink')}</button>`
+          : firstUnlocked
+            ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>`
+            : ''
         return `<tr>
           <td>${esc(matLabel(k, ops))}<div class="muted ellipsis" style="font-size:10px">${esc(srcTxt)}</div></td>
           <td class="mono">${v}</td>
@@ -1734,7 +1977,7 @@ function renderVaultTab() {
         : t('祈愿 / 自选', 'Queue / Pick')
       return `<div class="codex-item ${inst ? '' : 'locked'}">
         <div class="row-between-nowrap">
-          <span class="ellipsis"><strong>[${esc(elementLabel(s.element))}] ${esc(labelOf(s, ops, s.id))}</strong></span>
+          <span class="row-nowrap ellipsis" style="gap:4px">${spriteImg(getSummonSprite(s.id, s.element), 'sprite-wpn-sm')}<strong class="ellipsis">[${esc(elementLabel(s.element))}] ${esc(labelOf(s, ops, s.id))}</strong></span>
           <span class="row-nowrap" style="gap:4px">
             <span class="mono muted">${inst ? `${inst[1]}★` : t('未拥有', 'Unowned')}</span>
             ${firstUnlocked ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>` : ''}
@@ -1827,6 +2070,7 @@ function battleStructKey() {
     ops ? 1 : 0,
     p.unlockedStage,
     selectedRaidId,
+    getStaminaInfo(p).cur < raidStaminaCost(byId(catalog?.raids, selectedRaidId)) ? 1 : 0,
     battleInspectUnit === null ? -1 : battleInspectUnit,
     battleInspectSkill,
     lootExpanded ? 1 : 0,
@@ -1867,17 +2111,8 @@ function patchBattleLive() {
 
   const buffsEl = slotBody.querySelector('[data-live="boss-buffs"]')
   if (buffsEl) {
-    const hasShieldSub = (b.subParts || []).some((sp) => sp.hp > 0 && sp.role === 'shield')
-    const bossBuffs = [
-      hasShieldSub ? t('护盾翼减伤-35%', 'Ward -35%') : '',
-      boss.hitShield > 0 ? `${t('计数盾', 'HitShd')} ${boss.hitShield}${t('层', '')}` : '',
-      boss.defenseDown > 0 ? `${t('破甲', 'DEF-')} ${pct(boss.defenseDown)}` : '',
-      boss.attackDown > 0 ? `${t('降攻', 'ATK-')} ${pct(boss.attackDown)}` : '',
-      boss.vulnerable > 0 ? `${t('易伤', 'VULN')} ${boss.vulnerable}${t('回', 'T')}` : '',
-      boss.noPotion > 0 ? `${t('禁药', 'NO_RX')} ${boss.noPotion}${t('回', 'T')}` : '',
-      ...(boss.buffs || []).map((bf) => buffLabel(bf, ops))
-    ].filter(Boolean)
-    setText(buffsEl, bossBuffs.length ? bossBuffs.join(' · ') : t('无状态', 'No effects'))
+    const nextBossBuffsHtml = renderBossBuffPills(boss, b.subParts, ops)
+    if (buffsEl.innerHTML !== nextBossBuffsHtml) buffsEl.innerHTML = nextBossBuffsHtml
   }
 
   const subParts = b.subParts || []
@@ -2112,8 +2347,19 @@ function patchBattleLive() {
       const nextBuffsHtml = renderUnitBuffPills(u, idx, isGuarding, ops)
       if (uBuffsEl.innerHTML !== nextBuffsHtml) uBuffsEl.innerHTML = nextBuffsHtml
     }
+    const uGuardBtn = slotBody.querySelector(`[data-live="u-guard-btn-${idx}"]`)
+    if (uGuardBtn) {
+      uGuardBtn.disabled = Boolean(b.result) || u.hp <= 0
+      uGuardBtn.classList.toggle('is-guarding', isGuarding)
+      const gTxt = uGuardBtn.querySelector('.skill-box-lbl')
+      if (gTxt) gTxt.textContent = isGuarding ? t('防-70%', 'GRD') : t('防御', 'Guard')
+      uGuardBtn.dataset.tip = isGuarding
+        ? t('当前防御中：本回合受到伤害降低 70%（点击取消）', 'Guarding: -70% incoming damage this turn (click to cancel)')
+        : t('防御：本回合受到的伤害降低 70%（不参与本回合普攻）', 'Guard: -70% incoming damage this turn (skips normal attack)')
+    }
     for (let sIdx = 0; sIdx < 3; sIdx++) {
       const cd = u.skillCds?.[sIdx] || 0
+      const sk = skills[sIdx]
       const chipEl = slotBody.querySelector(`[data-live="u-sk-${idx}-${sIdx}"]`)
       const cdEl = slotBody.querySelector(`[data-live="u-skcd-${idx}-${sIdx}"]`)
       if (chipEl) {
@@ -2124,6 +2370,11 @@ function patchBattleLive() {
         if (isNewAction && firing) triggerAnim(chipEl, 'fx-fire')
         if (!b.faEnabled) {
           chipEl.dataset.act = cd === 0 && !b.result && u.hp > 0 ? 'cast-skill' : 'inspect-battle-skill'
+        }
+        if (sk) {
+          const skName = labelOf(sk, ops, sk.id)
+          const effTxt = formatSkillEffects(sk.effects, ops)
+          chipEl.dataset.tip = `${skName} (CD ${sk.cd}${t('回', 'T')}${cd > 0 ? ` · ${t('冷却剩', 'CD')} ${cd}` : ` · ${t('就绪', 'Ready')}`})\n${effTxt}`
         }
       }
       if (cdEl) cdEl.textContent = cd > 0 ? `${cd}` : ''
@@ -2144,7 +2395,7 @@ function patchBattleLive() {
       const bVsTxt = slotBody.querySelector('[data-live="boss-fx"]')
       triggerAnim(bCard, bh.aoe ? 'fx-boss-aoe' : 'fx-boss-atk')
       const bossCall = bh.aoe
-        ? `${t('Boss 全体', 'Boss AOE')}${bh.omenZh ? ` · ${bh.omenZh}` : ''} → ${t('命中全队', 'All Units')}`
+        ? `${t('Boss 全体', 'Boss AOE')}${(opsMode() ? bh.omenOps : bh.omenZh) ? ` · ${opsMode() ? bh.omenOps : bh.omenZh}` : ''} → ${t('命中全队', 'All Units')}`
         : `${t('Boss 单体攻击 → #', 'Boss 1T -> #')}${(bh.targets?.[0] ?? 0) + 1}`
       if (bVs && bVsDir && bVsTxt) {
         bVs.className = 'battle-vs-bar vs-down'
@@ -2364,6 +2615,7 @@ function render(force = false) {
     }
     lastBodyHtml = html
     slotBody.innerHTML = html
+    hideTooltip()
     for (const [sel, top] of savedScrolls) {
       const node = slotBody.querySelector(sel)
       if (node) node.scrollTop = top
@@ -2414,6 +2666,9 @@ document.addEventListener('click', async (ev) => {
       break
     case 'toggle-sleep':
       await dispatch({ type: 'sleep.set', sleeping: !state.player.sleeping })
+      break
+    case 'stamina-drink':
+      await dispatch({ type: 'stamina.drink', count: 1 })
       break
     case 'raid-start':
       await dispatch({ type: 'raid.start', raidId: selectedRaidId })
@@ -2795,6 +3050,24 @@ if (slotBody) {
     }
   })
 }
+
+document.addEventListener('mouseover', (ev) => {
+  const target = ev.target?.closest?.('[data-tip]')
+  if (!target) {
+    if (activeTipTarget) hideTooltip()
+    return
+  }
+  if (target !== activeTipTarget) showTooltipFor(target)
+})
+
+document.addEventListener('mouseout', (ev) => {
+  if (!activeTipTarget) return
+  const related = ev.relatedTarget?.closest?.('[data-tip]')
+  if (related !== activeTipTarget) hideTooltip()
+})
+
+document.addEventListener('scroll', hideTooltip, true)
+window.addEventListener('blur', hideTooltip)
 
 async function bootstrap() {
   try {
