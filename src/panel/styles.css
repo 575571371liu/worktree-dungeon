@@ -19,6 +19,12 @@
   --skill-yellow: #b0892b;
   --skill-blue: #3b6ea5;
   --skill-green: #2f855a;
+  --el-fire: #c94a4a;
+  --el-water: #2b74c7;
+  --el-earth: #a8742a;
+  --el-wind: #2b8a5e;
+  --el-light: #b5891e;
+  --el-dark: #754eb0;
   --bar-track: #dde3ec;
 }
 
@@ -43,6 +49,12 @@ html.dark {
   --skill-yellow: #c49b45;
   --skill-blue: #5889c4;
   --skill-green: #4b9c73;
+  --el-fire: #e57373;
+  --el-water: #60a5fa;
+  --el-earth: #d4a259;
+  --el-wind: #52c48c;
+  --el-light: #e6c25e;
+  --el-dark: #a78bfa;
   --bar-track: #263244;
 }
 
@@ -292,13 +304,42 @@ body.ops-mode .sprite-img {
   background: var(--surface-2);
 }
 
-.unit-card.el-fire { border-left-color: #b94a48; }
-.unit-card.el-water { border-left-color: #3b6ea5; }
-.unit-card.el-earth { border-left-color: #b0892b; }
-.unit-card.el-wind { border-left-color: #2f855a; }
-.unit-card.el-light { border-left-color: #bfa14a; }
-.unit-card.el-dark { border-left-color: #7c5fa8; }
+.unit-card.el-fire { border-left-color: var(--el-fire); }
+.unit-card.el-water { border-left-color: var(--el-water); }
+.unit-card.el-earth { border-left-color: var(--el-earth); }
+.unit-card.el-wind { border-left-color: var(--el-wind); }
+.unit-card.el-light { border-left-color: var(--el-light); }
+.unit-card.el-dark { border-left-color: var(--el-dark); }
 .unit-card.unit-dead { opacity: 0.52; }
+
+.el-badge-fire { color: var(--el-fire); border-color: var(--el-fire); }
+.el-badge-water { color: var(--el-water); border-color: var(--el-water); }
+.el-badge-earth { color: var(--el-earth); border-color: var(--el-earth); }
+.el-badge-wind { color: var(--el-wind); border-color: var(--el-wind); }
+.el-badge-light { color: var(--el-light); border-color: var(--el-light); }
+.el-badge-dark { color: var(--el-dark); border-color: var(--el-dark); }
+
+.boss-card.el-fire { border-top: 2px solid var(--el-fire); background: linear-gradient(180deg, rgba(201, 74, 74, 0.07) 0%, var(--surface) 44%); }
+.boss-card.el-water { border-top: 2px solid var(--el-water); background: linear-gradient(180deg, rgba(43, 116, 199, 0.07) 0%, var(--surface) 44%); }
+.boss-card.el-earth { border-top: 2px solid var(--el-earth); background: linear-gradient(180deg, rgba(168, 116, 42, 0.07) 0%, var(--surface) 44%); }
+.boss-card.el-wind { border-top: 2px solid var(--el-wind); background: linear-gradient(180deg, rgba(43, 138, 94, 0.07) 0%, var(--surface) 44%); }
+.boss-card.el-light { border-top: 2px solid var(--el-light); background: linear-gradient(180deg, rgba(181, 137, 30, 0.08) 0%, var(--surface) 44%); }
+.boss-card.el-dark { border-top: 2px solid var(--el-dark); background: linear-gradient(180deg, rgba(117, 78, 176, 0.08) 0%, var(--surface) 44%); }
+
+body.ops-mode .boss-card {
+  border-top: 1px solid var(--border) !important;
+  background: var(--surface) !important;
+}
+
+body.ops-mode .el-badge-fire,
+body.ops-mode .el-badge-water,
+body.ops-mode .el-badge-earth,
+body.ops-mode .el-badge-wind,
+body.ops-mode .el-badge-light,
+body.ops-mode .el-badge-dark {
+  color: var(--fg) !important;
+  border-color: var(--border) !important;
+}
 
 body.ops-mode .unit-card {
   border-left-width: 1px;
@@ -521,22 +562,108 @@ button.unit-head-btn:hover strong {
 }
 
 .bar-hp-stack {
+  position: relative;
   display: flex;
   align-items: stretch;
 }
 
 .bar-shield {
-  background: #38bdf8;
+  background: #cbd5e1;
   border-left: 1px solid var(--surface);
 }
 
+html.dark .bar-shield {
+  background: #e2e8f0;
+}
+
 .shield-num {
-  color: #0284c7;
+  color: #475569;
   font-weight: 700;
 }
 
 html.dark .shield-num {
-  color: #7dd3fc;
+  color: #f1f5f9;
+}
+
+.bar-stage-hp {
+  position: relative;
+  height: 11px;
+  background: var(--bar-track);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.bar-ghost {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: rgba(251, 191, 36, 0.55);
+  transition: width 680ms cubic-bezier(0.22, 1, 0.36, 1) 140ms;
+  pointer-events: none;
+}
+
+.bar-stage-hp .bar-boss {
+  position: relative;
+  z-index: 1;
+}
+
+.bar-hp-stack .bar-ghost {
+  background: rgba(239, 68, 68, 0.42);
+}
+
+.bar-hp-stack .bar-hp,
+.bar-hp-stack .bar-shield {
+  position: relative;
+  z-index: 1;
+}
+
+.battle-vs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  transition: border-color 180ms ease, color 180ms ease, background-color 180ms ease;
+}
+
+.battle-vs-bar.vs-up {
+  color: var(--fg);
+  border-color: var(--primary);
+  background: var(--info-bg);
+}
+
+.battle-vs-bar.vs-burst {
+  color: var(--warn);
+  border-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.battle-vs-bar.vs-down {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: var(--bad-bg);
+}
+
+.battle-vs-bar.vs-heal {
+  color: var(--good);
+  border-color: var(--good);
+  background: var(--good-bg);
+}
+
+.vs-dir {
+  font-size: 10px;
+  font-weight: 800;
+  flex-shrink: 0;
 }
 
 .bar-charge.charge-ready {
@@ -588,20 +715,24 @@ html.dark .shield-num {
 
 .fx-float-tag {
   position: absolute;
-  top: 4px;
-  right: 8px;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%);
   pointer-events: none;
-  z-index: 5;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.4;
+  z-index: 6;
+  padding: 0 5px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
   opacity: 0;
   white-space: nowrap;
-  border: 1px solid transparent;
-  background: var(--surface);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.45), 0 0 2px var(--surface);
+}
+
+.boss-card .fx-float-tag {
+  top: 38%;
+  font-size: 15px;
 }
 
 .unit-buff-bar {
@@ -629,8 +760,13 @@ html.dark .shield-num {
 }
 
 .buff-pill.bp-guard { color: var(--skill-blue); border-color: var(--skill-blue); background: var(--info-bg); }
-.buff-pill.bp-shield { color: #0284c7; border-color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
-.buff-pill.bp-elemshd { color: #6d28d9; border-color: #a78bfa; background: rgba(139, 92, 246, 0.12); }
+.buff-pill.bp-shield { color: var(--fg); border-color: var(--border); background: rgba(226, 232, 240, 0.25); }
+.buff-pill.bp-elem-fire { color: var(--el-fire); border-color: var(--el-fire); background: rgba(201, 74, 74, 0.12); }
+.buff-pill.bp-elem-water { color: var(--el-water); border-color: var(--el-water); background: rgba(43, 116, 199, 0.12); }
+.buff-pill.bp-elem-earth { color: var(--el-earth); border-color: var(--el-earth); background: rgba(168, 116, 42, 0.12); }
+.buff-pill.bp-elem-wind { color: var(--el-wind); border-color: var(--el-wind); background: rgba(43, 138, 94, 0.12); }
+.buff-pill.bp-elem-light { color: var(--el-light); border-color: var(--el-light); background: rgba(181, 137, 30, 0.13); }
+.buff-pill.bp-elem-dark { color: var(--el-dark); border-color: var(--el-dark); background: rgba(117, 78, 176, 0.13); }
 .buff-pill.bp-invuln { color: #9a6b16; border-color: #eab308; background: rgba(234, 179, 8, 0.18); font-weight: 700; }
 .buff-pill.bp-taunt { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
 .buff-pill.bp-endure { color: var(--skill-yellow); border-color: var(--skill-yellow); background: var(--warn-bg); }
@@ -638,8 +774,7 @@ html.dark .shield-num {
 .buff-pill.bp-regen { color: var(--good); border-color: var(--good); background: var(--good-bg); }
 .buff-pill.bp-debuff { color: var(--danger); border-color: var(--danger); background: var(--bad-bg); }
 
-html.dark .buff-pill.bp-shield { color: #7dd3fc; }
-html.dark .buff-pill.bp-elemshd { color: #c4b5fd; }
+html.dark .buff-pill.bp-shield { color: #f1f5f9; border-color: #94a3b8; background: rgba(226, 232, 240, 0.14); }
 html.dark .buff-pill.bp-invuln { color: #fde047; }
 
 .boss-hp-wrap {
@@ -759,43 +894,22 @@ body.ops-mode .loot-chip.loot-hi {
 }
 
 .fx-float-tag.show {
-  animation: floatTag 1450ms ease-out forwards;
+  animation: floatTag 1600ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
-.fx-float-tag.tag-dmg {
-  color: var(--skill-red);
-  border-color: var(--skill-red);
-}
-
-.fx-float-tag.tag-hit {
-  color: var(--danger);
-  border-color: var(--danger);
-  background: var(--bad-bg);
-}
-
-.fx-float-tag.tag-heal {
-  color: var(--good);
-  border-color: var(--good);
-  background: var(--good-bg);
-}
-
-.fx-float-tag.tag-buff {
-  color: var(--skill-yellow);
-  border-color: var(--skill-yellow);
-  background: var(--warn-bg);
-}
-
-.fx-float-tag.tag-debuff {
-  color: var(--skill-blue);
-  border-color: var(--skill-blue);
-  background: var(--info-bg);
-}
-
-.fx-float-tag.tag-burst {
-  color: var(--warn);
-  border-color: var(--warn);
-  background: var(--warn-bg);
-}
+.fx-float-tag.tag-plain { color: var(--fg); }
+.fx-float-tag.tag-dmg { color: var(--skill-red); }
+.fx-float-tag.tag-hit { color: var(--danger); }
+.fx-float-tag.tag-heal { color: var(--good); }
+.fx-float-tag.tag-buff { color: var(--skill-yellow); }
+.fx-float-tag.tag-debuff { color: var(--skill-blue); }
+.fx-float-tag.tag-burst { color: var(--warn); font-size: 14px; }
+.fx-float-tag.el-txt-fire { color: var(--el-fire); }
+.fx-float-tag.el-txt-water { color: var(--el-water); }
+.fx-float-tag.el-txt-earth { color: var(--el-earth); }
+.fx-float-tag.el-txt-wind { color: var(--el-wind); }
+.fx-float-tag.el-txt-light { color: var(--el-light); }
+.fx-float-tag.el-txt-dark { color: var(--el-dark); }
 
 .skill-chip.skill-casting {
   box-shadow: 0 0 0 1px var(--primary);
@@ -987,62 +1101,23 @@ body.ops-mode .loot-chip.loot-hi {
 }
 
 @keyframes floatTag {
-  0% { opacity: 0; transform: translateY(5px) scale(0.95); }
-  12% { opacity: 1; transform: translateY(0) scale(1); }
-  78% { opacity: 1; transform: translateY(-4px) scale(1); }
-  100% { opacity: 0; transform: translateY(-10px) scale(0.98); }
+  0% { opacity: 0; transform: translate(-50%, -25%) scale(0.9); }
+  14% { opacity: 1; transform: translate(-50%, -50%) scale(1.04); }
+  26% { opacity: 1; transform: translate(-50%, -52%) scale(1); }
+  80% { opacity: 1; transform: translate(-50%, -62%) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -78%) scale(0.96); }
 }
 
-body.ops-mode .buff-pill {
+body.ops-mode .buff-pill,
+body.ops-mode .battle-vs-bar {
   color: var(--muted) !important;
   border-color: var(--border) !important;
   background: var(--surface) !important;
 }
 
-body.ops-mode .fx-float-tag,
-body.ops-mode .battle-fx-svg {
+body.ops-mode .bar-ghost,
+body.ops-mode .fx-float-tag {
   display: none !important;
-}
-
-.battle-fx-svg {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  pointer-events: none;
-  z-index: 15;
-  overflow: visible;
-}
-
-.fx-beam-path {
-  fill: none;
-  stroke-width: 2.5;
-  stroke-linecap: round;
-  opacity: 0;
-  animation: beamSweep 380ms ease-out forwards;
-}
-
-.fx-beam-head {
-  opacity: 0;
-  animation: beamDot 380ms ease-out forwards;
-}
-
-.fx-beam-dmg { stroke: var(--skill-red); fill: var(--skill-red); }
-.fx-beam-burst { stroke: var(--warn); fill: var(--warn); stroke-width: 3.5; }
-.fx-beam-debuff { stroke: var(--skill-blue); fill: var(--skill-blue); }
-.fx-beam-heal { stroke: var(--good); fill: var(--good); }
-.fx-beam-boss { stroke: var(--danger); fill: var(--danger); stroke-width: 3; }
-
-@keyframes beamSweep {
-  0% { stroke-dashoffset: var(--beam-len, 160); opacity: 0.95; }
-  65% { stroke-dashoffset: 0; opacity: 0.9; }
-  100% { stroke-dashoffset: 0; opacity: 0; }
-}
-
-@keyframes beamDot {
-  0% { opacity: 0; transform: scale(0.5); }
-  55% { opacity: 1; transform: scale(1.2); }
-  100% { opacity: 0; transform: scale(0.6); }
 }
 
 body.ops-mode .bar-shield {

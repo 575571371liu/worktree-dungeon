@@ -442,8 +442,8 @@ describe('hardcore balance',()=>{
  test('full auto steps skills sequentially one by one along action timeline before attack',()=>{
   let s=started('lord')
   s.battle.faEnabled=true
-  // Step 1 (1500ms at 1x): only unit #1 skill #1 (novice 重击) fires
-  let out=stepBattleTick(s.player,s.roster,s.battle,1500,0,random,1)
+  // Step 1 (3000ms at 1x): only unit #1 skill #1 (novice 重击) fires
+  let out=stepBattleTick(s.player,s.roster,s.battle,3000,0,random,1)
   assert.equal(out.battle.turn,1)
   assert.equal(out.battle.lastAction?.kind,'skill')
   assert.equal(out.battle.lastAction?.unitIndex,0)
@@ -453,18 +453,18 @@ describe('hardcore balance',()=>{
   assert.ok(out.battle.units[0].skillCds[0]>0)
   assert.equal(out.battle.units[0].skillCds[1],0)
   assert.equal(out.battle.units[1].skillCds[0],0)
-  // Step 2 (0.25x ultra-slow speed requires 6000ms: 3000ms does not fire yet, +3000ms fires skill #2)
+  // Step 2 (0.25x ultra-slow speed requires 12000ms: 6000ms does not fire yet, +6000ms fires skill #2)
   out.player.settings.battleSpeed=0.25
-  out=stepBattleTick(out.player,out.roster,out.battle,3000,0,random,2)
+  out=stepBattleTick(out.player,out.roster,out.battle,6000,0,random,2)
   assert.equal(out.battle.units[0].skillCds[1],0)
-  out=stepBattleTick(out.player,out.roster,out.battle,3000,0,random,3)
+  out=stepBattleTick(out.player,out.roster,out.battle,6000,0,random,3)
   assert.equal(out.battle.lastAction?.unitIndex,0)
   assert.equal(out.battle.lastAction?.skillIndex,1)
   assert.ok(out.battle.units[0].skillCds[1]>0)
   assert.equal(out.battle.units[1].skillCds[0],0)
-  // 2x speed cuts step interval in half (750ms fires skill #3 cleanly, applying white + elemShield)
+  // 2x speed cuts step interval in half (1500ms fires skill #3 cleanly, applying white + elemShield)
   out.player.settings.battleSpeed=2
-  out=stepBattleTick(out.player,out.roster,out.battle,750,0,random,4)
+  out=stepBattleTick(out.player,out.roster,out.battle,1500,0,random,4)
   assert.equal(out.battle.lastAction?.unitIndex,0)
   assert.equal(out.battle.lastAction?.skillIndex,2)
   assert.ok(out.battle.units[0].shield>=300)
@@ -673,13 +673,22 @@ describe('hardcore balance',()=>{
   assert.equal(hp1-afterOmen.battle.units[1].hp,500)
   // Boss omen inflicts thematic debuff (fire -> burn) on hit non-invincible unit
   assert.ok(afterOmen.battle.units[1].debuffs.includes('burn'))
-  // Victory populates lastVictoryLoot summary
+  // Victory populates lastVictoryLoot summary and enforces 5s inter-battle cooldown
   afterOmen.battle.boss!.hp=1
+  afterOmen.player.settings.battleSpeed=2
   const won=executeBattleTurn(afterOmen.player,afterOmen.roster,afterOmen.battle,random,7)
   assert.equal(won.battle.result,'won')
+  assert.equal(won.battle.respawnMs,5000)
   assert.ok(won.battle.lastVictoryLoot)
   assert.equal(won.battle.lastVictoryLoot?.raidId,'lord')
   assert.ok(won.battle.lastVictoryLoot!.gold>0)
   assert.ok(won.battle.lastVictoryLoot!.materialAmount>0)
+  won.battle.faEnabled=true
+  const wait3s=stepBattleTick(won.player,won.roster,won.battle,3000,0,random,8)
+  assert.equal(wait3s.battle.result,'won')
+  assert.equal(wait3s.battle.respawnMs,2000)
+  const waitDone=stepBattleTick(wait3s.player,wait3s.roster,wait3s.battle,2000,0,random,9)
+  assert.equal(waitDone.battle.result,null)
+  assert.equal(waitDone.battle.turn,1)
  })
 })

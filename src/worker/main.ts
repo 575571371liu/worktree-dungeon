@@ -250,6 +250,7 @@ export class V2WorkerRuntime {
       p.potionPool.green, p.potionPool.blue,
       this.state.roster.weapons.length, this.state.roster.allies.length, this.state.roster.summons.length,
       b.activeRaidId || '', b.turn, b.result || '',
+      b.result ? Math.ceil((b.respawnMs || 0) / 1000) : 0,
       b.lastAction?.at || 0, b.logs?.length || 0,
       boss ? `${boss.hp}:${boss.charge}:${boss.hitShield || 0}:${boss.defenseDown}:${boss.attackDown}:${boss.vulnerable}:${boss.noPotion}:${boss.buffs.length}` : '',
       (b.subParts || []).map((sp) => `${sp.hp}:${sp.charge}`).join(','),
