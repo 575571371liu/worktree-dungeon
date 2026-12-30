@@ -11,6 +11,7 @@ import {
   currencyLabel,
   endlessAffixLabel,
   esc,
+  findDropSources,
   fmtNum,
   formatGridDelta,
   formatSharedBonus,
@@ -50,6 +51,9 @@ let confirmReset = false
 let logsExpanded = false
 let activeGridSlot = null
 let gridPickerElement = 'all'
+let gridPickerRarity = 'all'
+let gridPickerSeries = 'all'
+let vaultCodexSection = null
 let inspectUnitKey = null
 
 let pointerDownInBody = false
@@ -730,6 +734,8 @@ function renderGridTab() {
       if (!def) return false
       if (allowedKinds && !allowedKinds.has(def.kind)) return false
       if (gridPickerElement !== 'all' && def.element !== gridPickerElement) return false
+      if (gridPickerRarity !== 'all' && def.rarity !== gridPickerRarity) return false
+      if (gridPickerSeries !== 'all' && def.series !== gridPickerSeries) return false
       return true
     })
 
@@ -750,6 +756,16 @@ function renderGridTab() {
       { id: 'all', zh: '全', ops: 'All' },
       ...(catalog?.elements || []).map((e) => ({ id: e.id, zh: e.name, ops: e.opsName.slice(0, 3) }))
     ].map((e) => `<button class="btn btn-xs ${gridPickerElement === e.id ? 'btn-primary' : ''}" data-act="grid-filter-el" data-el="${e.id}">${esc(ops ? e.ops : e.zh)}</button>`).join('')
+
+    const rarBtns = [
+      { id: 'all', lbl: t('全品', 'All') },
+      { id: 'ssr', lbl: 'SSR' },
+      { id: 'sr', lbl: 'SR' },
+      { id: 'r', lbl: 'R' }
+    ].map((rb) => `<button class="btn btn-xs ${gridPickerRarity === rb.id ? 'btn-primary' : ''}" data-act="grid-filter-rar" data-rar="${rb.id}">${esc(rb.lbl)}</button>`).join('')
+
+    const pickerSeriesOpts = `<option value="all" ${gridPickerSeries === 'all' ? 'selected' : ''}>${t('全部系列', 'All Series')}</option>` +
+      (catalog?.weaponSeries || []).map((s) => `<option value="${esc(s.id)}" ${gridPickerSeries === s.id ? 'selected' : ''}>${esc(ops ? s.opsName : s.name)}</option>`).join('')
 
     const weaponDefMap = new Map((catalog?.weapons || []).map((w) => [w.id, w]))
     const partyUnitKinds = [
@@ -807,7 +823,8 @@ function renderGridTab() {
             <button class="btn btn-xs" data-act="close-grid-picker">${t('收起', 'Close')}</button>
           </div>
         </div>
-        <div class="row" style="margin-bottom:6px;gap:3px">${elemBtns}</div>
+        <div class="row" style="margin-bottom:4px;gap:3px">${elemBtns}</div>
+        <div class="row" style="margin-bottom:6px;gap:4px">${rarBtns}<select class="inp" style="padding:2px 5px;font-size:11px;flex:1" data-sel="grid-series">${pickerSeriesOpts}</select></div>
         <div class="weapon-list">${rowsHtml}</div>
       </div>`
   })()
@@ -1280,12 +1297,32 @@ function renderGachaTab() {
 
 function renderVaultTab() {
   const p = state.player
+  const r = state.roster
   const h = state.history
   const ops = opsMode()
+  const raids = catalog?.raids || []
   const matEntries = Object.entries(p.materials || {}).filter(([, v]) => v > 0)
   const matRows = matEntries.length
-    ? matEntries.map(([k, v]) => `<tr><td>${esc(matLabel(k, ops))}</td><td class="mono">${v}</td></tr>`).join('')
-    : `<tr><td colspan="2" class="muted">${t('暂无材料。', 'No materials yet.')}</td></tr>`
+    ? matEntries.map(([k, v]) => {
+        const srcs = findDropSources('material', k, raids)
+        const firstUnlocked = srcs.find((rd) => rd.stage <= p.unlockedStage)
+        const srcTxt = srcs.length
+          ? srcs.slice(0, 2).map((rd) => labelOf(rd, ops, rd.id)).join(' / ') + (srcs.length > 2 ? ` +${srcs.length - 2}` : '')
+          : k === 'awakening_fragment'
+            ? t('后台补给园 / 星尘商店', 'Garden / Dust shop')
+            : k === 'weapon_scrap'
+              ? t('武器分解 / 宝箱怪', 'Salvage / Bonus node')
+              : t('商店 / 活动', 'Shop')
+        const goBtn = firstUnlocked
+          ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>`
+          : ''
+        return `<tr>
+          <td>${esc(matLabel(k, ops))}<div class="muted ellipsis" style="font-size:10px">${esc(srcTxt)}</div></td>
+          <td class="mono">${v}</td>
+          <td style="text-align:right">${goBtn}</td>
+        </tr>`
+      }).join('')
+    : `<tr><td colspan="3" class="muted">${t('暂无材料。', 'No materials yet.')}</td></tr>`
 
   const salvageBtns = SALVAGE_TIERS.map((tier) =>
     `<button class="btn btn-sm ${p.settings.autoSalvageTier === tier.id ? 'btn-active' : ''}" data-act="set-salvage" data-tier="${tier.id}">${esc(ops ? tier.ops : tier.zh)}</button>`
@@ -1297,17 +1334,101 @@ function renderVaultTab() {
     : `<div class="muted">${t('当前无活跃 Worktree。', 'No active worktrees.')}</div>`
 
   const codex = h?.codex || { weapons: [], allies: [], summons: [], bosses: [] }
+  const ownedAllyMap = new Map((r.allies || []).map((a) => [a[0], a]))
+  const ownedSummonMap = new Map((r.summons || []).map((s) => [s[0], s]))
+
+  let codexDetailHtml = ''
+  if (vaultCodexSection === 'weapons') {
+    const ownedSet = new Set(codex.weapons || [])
+    const items = (catalog?.weapons || []).map((w) => {
+      const seen = ownedSet.has(w.id)
+      const srcs = findDropSources('weapon', w.id, raids)
+      const firstUnlocked = srcs.find((rd) => rd.stage <= p.unlockedStage)
+      const srcLabel = srcs.length
+        ? `${t('掉落', 'Drop')}: ${srcs.slice(0, 2).map((rd) => labelOf(rd, ops, rd.id)).join(' / ')}${srcs.length > 2 ? ` +${srcs.length - 2}` : ''}`
+        : w.craftRecipe
+          ? `${t('工坊打造', 'Forge Craft')} (S${w.craftRecipe.stage})`
+          : t('初始 / 抽卡 / 商店', 'Starter / Queue / Shop')
+      const rar = (w.rarity || 'r').toLowerCase()
+      return `<div class="codex-item ${seen ? '' : 'locked'}">
+        <div class="row-between">
+          <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(w.element))}·${esc(weaponSeriesLabel(w.series))}]</strong> ${esc(labelOf(w, ops, w.id))}</span></span>
+          ${firstUnlocked ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>` : `<span class="muted mono">${seen ? t('已收录', 'Seen') : t('未得', 'New')}</span>`}
+        </div>
+        <div class="muted ellipsis">${esc(formatWeaponStats(w.stats, ops))} · ${esc(srcLabel)}</div>
+      </div>`
+    }).join('')
+    codexDetailHtml = `<div class="codex-list">${items}</div>`
+  } else if (vaultCodexSection === 'allies') {
+    const items = (catalog?.allies || []).map((a) => {
+      const inst = ownedAllyMap.get(a.id)
+      const rar = a.legendary ? 'ssr' : (a.rarity || 'r')
+      const statusTxt = inst
+        ? `Lv.${inst[1]}/${40 + (inst[2] || 0) * 10} · ${inst[2] || 0}★ · ${t('觉', 'T')}${inst[3] || 0}`
+        : a.legendary
+          ? t('工坊传奇打造 (S5)', 'Forge Elite (S5)')
+          : t('祈愿池获取', 'Queue Pull')
+      const pas = a.kit ? `${ops ? a.kit.passives[0].ops : a.kit.passives[0].zh} · ${ops ? a.kit.ougiBonus.ops : a.kit.ougiBonus.zh}` : ''
+      return `<div class="codex-item ${inst ? '' : 'locked'}">
+        <div class="row-between">
+          <span class="weapon-btn-main"><span class="rar-tag rar-${esc(rar)} mono">${esc(a.legendary ? 'LEG' : rar.toUpperCase())}</span><span class="ellipsis"><strong>[${esc(elementLabel(a.element))}·${esc(weaponKindLabel(a.weaponKind))}]</strong> ${esc(labelOf(a, ops, a.id))}</span></span>
+          <span class="mono muted nowrap">${esc(statusTxt)}</span>
+        </div>
+        ${pas ? `<div class="muted ellipsis">${esc(pas)}</div>` : ''}
+      </div>`
+    }).join('')
+    codexDetailHtml = `<div class="codex-list">${items}</div>`
+  } else if (vaultCodexSection === 'summons') {
+    const items = (catalog?.summons || []).map((s) => {
+      const inst = ownedSummonMap.get(s.id)
+      const srcs = findDropSources('summon', s.id, raids)
+      const firstUnlocked = srcs.find((rd) => rd.stage <= p.unlockedStage)
+      const srcTxt = srcs.length
+        ? `${t('掉落', 'Drop')}: ${srcs.map((rd) => labelOf(rd, ops, rd.id)).join('/')}`
+        : t('祈愿池 / 自选', 'Queue / Pick')
+      return `<div class="codex-item ${inst ? '' : 'locked'}">
+        <div class="row-between">
+          <span class="ellipsis"><strong>[${esc(elementLabel(s.element))}] ${esc(labelOf(s, ops, s.id))}</strong></span>
+          <div class="row" style="gap:4px">
+            <span class="mono muted">${inst ? `${inst[1]}★` : t('未拥有', 'Unowned')}</span>
+            ${firstUnlocked ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(firstUnlocked.id)}">${t('去刷', 'Go')}</button>` : ''}
+          </div>
+        </div>
+        <div class="muted ellipsis">${esc(formatSummonBrief(s, inst ? inst[1] : 0, ops))} · ${esc(srcTxt)}</div>
+      </div>`
+    }).join('')
+    codexDetailHtml = `<div class="codex-list">${items}</div>`
+  } else if (vaultCodexSection === 'bosses') {
+    const clears = state.battle?.raidClears || {}
+    const items = raids.map((rd) => {
+      const count = clears[rd.id] || 0
+      const unlocked = rd.stage <= p.unlockedStage
+      const matTxt = rd.drops?.material ? `${matLabel(rd.drops.material, ops)}×${rd.drops.amount}` : ''
+      const dropWpn = rd.drops?.weaponId ? weaponLabel(rd.drops.weaponId) : ''
+      return `<div class="codex-item ${count > 0 ? '' : 'locked'}">
+        <div class="row-between">
+          <span class="ellipsis"><strong>[T${rd.tier}·${esc(elementLabel(rd.element))}] ${esc(labelOf(rd, ops, rd.id))}</strong>${rd.hitShield ? ` <span class="badge mono">${t('盾', 'S')}${rd.hitShield}</span>` : ''}</span>
+          <div class="row" style="gap:4px">
+            <span class="mono muted">${count > 0 ? `${t('通', 'Clr')}×${count}` : `S${rd.stage}`}</span>
+            ${unlocked ? `<button class="btn btn-xs" data-act="goto-raid" data-raid="${esc(rd.id)}">${t('挑战', 'Go')}</button>` : ''}
+          </div>
+        </div>
+        <div class="muted ellipsis">${t('掉落', 'Drops')}: ${esc(matTxt)}${dropWpn ? ` · ${esc(dropWpn)}` : ''}</div>
+      </div>`
+    }).join('')
+    codexDetailHtml = `<div class="codex-list">${items}</div>`
+  }
 
   return `
     <div class="card">
-      <div class="card-title"><span>${t('资源与材料', 'Resources & Materials')}</span></div>
+      <div class="card-title"><span>${t('资源与材料 (含掉落反查)', 'Resources & Drop Sources')}</span></div>
       <div class="grid-3" style="margin-bottom:6px">
         <div class="stat-box"><div class="stat-label">${t('金币', 'Gold')}</div><div class="stat-val mono">${p.gold}</div></div>
         <div class="stat-box"><div class="stat-label">${t('星尘', 'Dust')}</div><div class="stat-val mono">${p.stardust}</div></div>
         <div class="stat-box"><div class="stat-label">${t('药水(绿/蓝)', 'Rx (G/B)')}</div><div class="stat-val mono">${p.potionPool.green}/${p.potionPool.blue}</div></div>
       </div>
       <table class="compact-table">
-        <thead><tr><th>${t('材料', 'Material')}</th><th>${t('数量', 'Qty')}</th></tr></thead>
+        <thead><tr><th>${t('材料与来源', 'Material & Source')}</th><th>${t('数量', 'Qty')}</th><th></th></tr></thead>
         <tbody>${matRows}</tbody>
       </table>
     </div>
@@ -1316,14 +1437,15 @@ function renderVaultTab() {
       <div class="row">${salvageBtns}</div>
     </div>
     <div class="card">
-      <div class="card-title"><span>${t('专注看板与图鉴', 'Focus & Codex')}</span></div>
+      <div class="card-title"><span>${t('专注看板与图鉴', 'Focus & Codex')}</span><span class="muted">${t('点卡片展开明细', 'Click to expand')}</span></div>
       ${wtHtml}
       <div class="grid-2" style="margin-top:6px">
-        <div class="stat-box"><div class="stat-label">${t('武器图鉴', 'Weapons')}</div><div class="stat-val mono">${codex.weapons.length}/${catalog?.weapons?.length || 20}</div></div>
-        <div class="stat-box"><div class="stat-label">${t('队友图鉴', 'Allies')}</div><div class="stat-val mono">${codex.allies.length}/${catalog?.allies?.length || 8}</div></div>
-        <div class="stat-box"><div class="stat-label">${t('召唤图鉴', 'Summons')}</div><div class="stat-val mono">${codex.summons.length}/${catalog?.summons?.length || 8}</div></div>
-        <div class="stat-box"><div class="stat-label">${t('首领图鉴', 'Bosses')}</div><div class="stat-val mono">${codex.bosses.length}/${catalog?.raids?.length || 8}</div></div>
+        <button class="stat-box codex-btn ${vaultCodexSection === 'weapons' ? 'active' : ''}" data-act="vault-codex" data-sec="weapons"><div class="stat-label">${t('武器图鉴', 'Weapons')}</div><div class="stat-val mono">${codex.weapons.length}/${catalog?.weapons?.length || 75}</div></button>
+        <button class="stat-box codex-btn ${vaultCodexSection === 'allies' ? 'active' : ''}" data-act="vault-codex" data-sec="allies"><div class="stat-label">${t('队友名册', 'Allies')}</div><div class="stat-val mono">${codex.allies.length}/${catalog?.allies?.length || 36}</div></button>
+        <button class="stat-box codex-btn ${vaultCodexSection === 'summons' ? 'active' : ''}" data-act="vault-codex" data-sec="summons"><div class="stat-label">${t('召唤库', 'Summons')}</div><div class="stat-val mono">${codex.summons.length}/${catalog?.summons?.length || 14}</div></button>
+        <button class="stat-box codex-btn ${vaultCodexSection === 'bosses' ? 'active' : ''}" data-act="vault-codex" data-sec="bosses"><div class="stat-label">${t('首领掉落表', 'Boss Drops')}</div><div class="stat-val mono">${codex.bosses.length}/${catalog?.raids?.length || 32}</div></button>
       </div>
+      ${codexDetailHtml}
     </div>
     <div class="card">
       <div class="card-title"><span>${t('存档管理', 'Save Management')}</span></div>
@@ -1739,6 +1861,24 @@ document.addEventListener('click', async (ev) => {
       gridPickerElement = btn.dataset.el || 'all'
       render(true)
       break
+    case 'grid-filter-rar':
+      gridPickerRarity = btn.dataset.rar || 'all'
+      render(true)
+      break
+    case 'vault-codex':
+      vaultCodexSection = vaultCodexSection === btn.dataset.sec ? null : btn.dataset.sec
+      render(true)
+      break
+    case 'goto-raid': {
+      const rid = btn.dataset.raid
+      if (rid) {
+        selectedRaidId = rid
+        activeTab = 'battle'
+        render(true)
+        await dispatch({ type: 'raid.start', raidId: rid })
+      }
+      break
+    }
     case 'pick-grid-weapon': {
       const uid = btn.dataset.uid
       if (!uid || activeGridSlot === null) break
@@ -1897,6 +2037,11 @@ document.addEventListener('change', async (ev) => {
   }
   if (el.dataset.sel === 'forge-element') {
     forgeFilterElement = el.value
+    render(true)
+    return
+  }
+  if (el.dataset.sel === 'grid-series') {
+    gridPickerSeries = el.value
     render(true)
     return
   }

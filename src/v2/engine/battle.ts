@@ -424,12 +424,22 @@ function strike(b: V2BattleState, index: number, amount: number, lowHpDefense: n
   }
 }
 
+export function getDropRateMultiplier(player: V2PlayerState, auraSpeedBonus = 0): number {
+  let classDrop = 0
+  for (const [id, level] of Object.entries(player.classLevels)) {
+    if (level >= 20) classDrop += CLASS_BY_ID[id]?.shared?.drop ?? 0
+  }
+  const auraDrop = Math.max(0, auraSpeedBonus) * 0.25
+  return 1 + classDrop + auraDrop
+}
+
 export function executeBattleTurn(
   player: V2PlayerState,
   roster: V2RosterState,
   battle: V2BattleState,
   rng: () => number,
-  now: number
+  now: number,
+  auraSpeedBonus = 0
 ): { player: V2PlayerState; roster: V2RosterState; battle: V2BattleState } {
   let p = copy(player)
   let r = copy(roster)
@@ -656,7 +666,8 @@ export function executeBattleTurn(
       dropTextZh += '，首通奖励专注宝箱+1'
       dropTextOps += ', first clear crate+1'
     }
-    if (rng() < raid.drops.chance) {
+    const dropMult = getDropRateMultiplier(p, auraSpeedBonus)
+    if (rng() < Math.min(0.95, raid.drops.chance * dropMult)) {
       let droppedWeaponId = raid.drops.weaponId
       if (raid.dropPool && raid.dropPool.length > 0) {
         const totalWeight = raid.dropPool.reduce((sum, entry) => sum + entry.weight, 0)
@@ -684,7 +695,7 @@ export function executeBattleTurn(
         dropTextOps = `, drop ${droppedWeaponId}`
       }
     }
-    if (raid.summonDropId && rng() < (raid.summonDropChance ?? 0.08)) {
+    if (raid.summonDropId && rng() < Math.min(0.5, (raid.summonDropChance ?? 0.08) * dropMult)) {
       const sDef = SUMMON_BY_ID[raid.summonDropId]
       const alreadyOwned = r.summons.some((x) => x[0] === raid.summonDropId)
       if (alreadyOwned) {
@@ -831,7 +842,7 @@ export function stepBattleTick(
       b = castUnitSkill(b, r, nextAction.unitIndex, nextAction.skillIndex, rng, now)
       b.faCursor = { phase: 'skills', unitIndex: nextAction.unitIndex, skillIndex: nextAction.skillIndex + 1 }
       if (b.boss && b.boss.hp <= 0) {
-        ;({ player: p, roster: r, battle: b } = executeBattleTurn(p, r, b, rng, now))
+        ;({ player: p, roster: r, battle: b } = executeBattleTurn(p, r, b, rng, now, auraSpeedBonus))
       }
       continue
     }
@@ -839,7 +850,7 @@ export function stepBattleTick(
       b = castBattleSummon(b, r, nextAction.slotIndex, rng, now)
       b.faCursor = { phase: 'summons', unitIndex: 0, skillIndex: nextAction.slotIndex + 1 }
       if (b.boss && b.boss.hp <= 0) {
-        ;({ player: p, roster: r, battle: b } = executeBattleTurn(p, r, b, rng, now))
+        ;({ player: p, roster: r, battle: b } = executeBattleTurn(p, r, b, rng, now, auraSpeedBonus))
       }
       continue
     }
@@ -849,7 +860,7 @@ export function stepBattleTick(
       const index = b.units.findIndex((u) => u.hp > 0 && u.hp / u.maxHp < 0.4)
       if (index >= 0 && b.potionsLeft.green > 0) ({ player: p, battle: b } = useBattlePotion(p, b, 'green', index, now))
     }
-    ;({ player: p, roster: r, battle: b } = executeBattleTurn(p, r, b, rng, now))
+    ;({ player: p, roster: r, battle: b } = executeBattleTurn(p, r, b, rng, now, auraSpeedBonus))
   }
   return { player: p, roster: r, battle: b }
 }

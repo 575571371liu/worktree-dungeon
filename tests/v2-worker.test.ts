@@ -381,4 +381,37 @@ describe('legacy class experience compatibility',()=>{
   old.player.classXp={novice:-1}
   assert.equal(validateV2Save(old,0).ok,false)
  })
+ test('allyXp, ally.uncap, ally.awake and 0.5x battleSpeed round-trip through save export/import', async ()=>{
+  const mock = createMockOrca()
+  await activate(mock.orca)
+  try {
+   const exported = (await mock.handlers.get('save.export')!()) as ReturnType<typeof createV2State>
+   exported.player.gold = 3000
+   exported.player.materials.weapon_scrap = 30
+   exported.player.materials.awakening_fragment = 10
+   exported.player.allyXp = { aria: 45 }
+   exported.player.settings.battleSpeed = 0.5
+   const imp = (await mock.handlers.get('save.import')!({ raw: JSON.stringify(exported) })) as { ok: boolean }
+   assert.equal(imp.ok, true)
+
+   const uncapRes = (await mock.handlers.get('action.dispatch')!({ type: 'ally.uncap', allyId: 'aria' })) as { ok: boolean }
+   assert.equal(uncapRes.ok, true)
+   const awakeRes = (await mock.handlers.get('action.dispatch')!({ type: 'ally.awake', allyId: 'aria' })) as { ok: boolean }
+   assert.equal(awakeRes.ok, true)
+
+   const exported2 = (await mock.handlers.get('save.export')!()) as ReturnType<typeof createV2State>
+   const aria = exported2.roster.allies.find((a) => a[0] === 'aria')!
+   assert.equal(aria[2], 1)
+   assert.equal(aria[3], 1)
+   assert.equal(exported2.player.allyXp?.aria, 45)
+   assert.equal(exported2.player.settings.battleSpeed, 0.5)
+
+   // Reject invalid allyXp on import
+   const bad = JSON.parse(JSON.stringify(exported2))
+   bad.player.allyXp = { unknown_ally: 10 }
+   assert.equal(validateV2Save(bad, 0).ok, false)
+  } finally {
+   await deactivate()
+  }
+ })
 })

@@ -2,7 +2,7 @@ import { assert,describe,test } from 'orca/testing'
 import { readdirSync,readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { V2State } from '../src/v2/protocol'
-import { startRaidBattle,castUnitSkill,executeBattleTurn,stepBattleTick,toggleGuardUnit,useBattlePotion } from '../src/v2/engine/battle'
+import { startRaidBattle,castUnitSkill,executeBattleTurn,getDropRateMultiplier,stepBattleTick,toggleGuardUnit,useBattlePotion } from '../src/v2/engine/battle'
 import { buildGridV2 } from '../src/engine/grid-v2'
 import { addWeapon,advanceLegendary,craftWeapon,forgeWeapon,autoGrid,salvageAllWeapons,starSummon } from '../src/v2/engine/forge'
 import { buildParty } from '../src/v2/engine/party'
@@ -552,5 +552,86 @@ describe('hardcore balance',()=>{
   assert.equal(after.boss!.hitShield,0)
   assert.ok(after.boss!.vulnerable>=2)
   assert.ok((after.logs||[]).some(l=>l.zh.includes('计数盾已击破')))
+ })
+ test('Lv20 class shared drop bonus and worktree aura increase drop rate multiplier',()=>{
+  const s=initial()
+  assert.equal(getDropRateMultiplier(s.player,0),1)
+  s.player.classLevels.scout=20
+  s.player.classLevels.arch_chronomancer=20
+  // scout +0.02, arch_chronomancer +0.03, aura 0.40 * 0.25 = +0.10 => 1.15
+  assert.ok(Math.abs(getDropRateMultiplier(s.player,0.4)-1.15)<1e-6)
+  // Deterministically confirm drop succeeds when roll sits between base chance and boosted chance
+  const bState=startRaidBattle(s.player,s.roster,s.battle,'lord',random,1)
+  bState.battle.boss!.hp=1
+  const fixedRng=()=>0.54 // base lord chance is 0.50, boosted is 0.50 * 1.15 = 0.575
+  const baseOut=executeBattleTurn({...bState.player,classLevels:{novice:1}},s.roster,bState.battle,fixedRng,2,0)
+  const boostedOut=executeBattleTurn(bState.player,s.roster,bState.battle,fixedRng,2,0.4)
+  assert.equal(baseOut.roster.weapons.length,s.roster.weapons.length)
+  assert.equal(boostedOut.roster.weapons.length,s.roster.weapons.length+1)
+ })
+ test('all 34 V2Action types route through dispatchV2Action cleanly with ASCII ops messages',()=>{
+  let s=initial()
+  s.player.unlockedStage=6
+  s.player.gold=20000
+  s.player.stardust=500
+  s.player.medals={bronze:50,silver:50,gold:50}
+  s.player.focusChests=50
+  s.player.pityPickCount=200
+  s.player.materials={
+   basic:50,lord_core:50,dragon_core:50,soul:50,ancient_core:50,
+   awakening_stone:50,awakening_fragment:50,weapon_scrap:200,weapon_stone:10,summon_stone:10,gem_core:10
+  }
+  s.roster.weapons.push(['ult_1','ultimate_sword',0,1,null,0,null,null],['extra_1','starter_sword',0,1,null,0,null,null])
+  s.roster.summons.push(['lord_fire',0])
+  s.roster.presets[0].mainSummonIds[0]='lord_fire'
+
+  const run=(action: Parameters<typeof dispatchV2Action>[1], t: number)=>{
+   const res=dispatchV2Action(s,action,t)
+   assert.ok(res.message.zh.length>0)
+   assert.equal(/[\u4e00-\u9fff]/.test(res.message.ops),false,`CJK leaked in ops message for ${action.type}: ${res.message.ops}`)
+   s=res.state
+  }
+  run({type:'raid.start',raidId:'lord'},1)
+  run({type:'battle.fa',enabled:false},2)
+  run({type:'battle.hold',enabled:true},3)
+  run({type:'battle.skill',unitIndex:0,skillIndex:0},4)
+  run({type:'battle.summon',slotIndex:0},5)
+  s.battle.units[0].hp=100
+  run({type:'battle.potion',kind:'green',targetIndex:0},6)
+  run({type:'battle.guard',unitIndex:1},7)
+  run({type:'battle.guardAll'},8)
+  run({type:'battle.turn'},9)
+  run({type:'raid.stop'},10)
+  run({type:'tribulation.setLayer',layer:1},11)
+  run({type:'preset.select',index:1},12)
+  run({type:'preset.set',index:1,preset:JSON.parse(JSON.stringify(s.roster.presets[1]))},13)
+  run({type:'preset.select',index:0},14)
+  run({type:'forge.star',uid:'ult_1',material:'weapon_stone'},15)
+  run({type:'forge.skill',uid:'ult_1'},16)
+  run({type:'forge.awake',uid:'ult_1',path:'attack'},17)
+  run({type:'forge.gem',uid:'ult_1',slot:2,gem:'highHp'},18)
+  run({type:'forge.salvage',uid:'extra_1'},19)
+  run({type:'forge.craft',weaponId:'dragon_sword'},20)
+  run({type:'forge.salvageAll',maxRarity:'r'},21)
+  run({type:'forge.auto',mode:'dps'},22)
+  run({type:'legendary.advance',allyId:'leg_fire'},23)
+  run({type:'ally.uncap',allyId:'aria'},24)
+  run({type:'ally.awake',allyId:'aria'},25)
+  run({type:'summon.star',summonId:'lord_fire'},26)
+  run({type:'gacha.pull',count:1},27)
+  run({type:'gacha.pick',id:'valeria'},28)
+  run({type:'shop.buy',id:'dust_chest'},29)
+  run({type:'farm.plant',index:0,cropId:'awake_flower'},30)
+  run({type:'settings.set',settings:{opsDisguise:true,battleSpeed:0.5}},31)
+  run({type:'sleep.set',sleeping:true},32)
+  run({type:'sleep.set',sleeping:false},33)
+  run({type:'work.focus',minutes:10},34)
+  run({type:'work.complete',outcome:'success',durationMs:40000},35)
+  run({type:'work.archive',worktree:'feat/test',minutes:15,at:36},36)
+  assert.equal(s.player.settings.battleSpeed,0.5)
+  assert.equal(s.roster.allies.find(a=>a[0]==='aria')![2],1)
+  assert.equal(s.roster.allies.find(a=>a[0]==='aria')![3],1)
+  assert.equal(s.roster.summons.find(x=>x[0]==='lord_fire')![1],1)
+  assert.ok(s.history.records.some(r=>r.worktree==='feat/test'))
  })
 })

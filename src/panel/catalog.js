@@ -426,3 +426,20 @@ export function analyzeSquadForRaid(preset, raid, gridSummary, catalog, opsMode)
   void weaponsById
   return checks
 }
+
+export function findDropSources(kind, id, raids) {
+  if (!id || !Array.isArray(raids)) return []
+  const matches = []
+  for (const r of raids) {
+    if (kind === 'material') {
+      if (r.drops?.material === id) matches.push(r)
+    } else if (kind === 'weapon') {
+      const inPrimary = r.drops?.weaponId === id
+      const inPool = Array.isArray(r.dropPool) && r.dropPool.some((e) => e.weaponId === id)
+      if (inPrimary || inPool) matches.push(r)
+    } else if (kind === 'summon') {
+      if (r.summonDropId === id) matches.push(r)
+    }
+  }
+  return matches.sort((a, b) => (a.tier || 0) - (b.tier || 0))
+}

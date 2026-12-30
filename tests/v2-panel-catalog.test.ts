@@ -1,0 +1,161 @@
+import { assert, describe, test } from 'orca/testing'
+import { buildGridV2, type WeaponInstanceV2 } from '../src/engine/grid-v2'
+import { WEAPONS } from '../src/content/weapons'
+import { CLASSES } from '../src/v2/content/classes'
+import { ALLIES, getAllyCombatKit } from '../src/v2/content/allies'
+import { SUMMONS } from '../src/v2/content/summons'
+import { RAIDS, ENDLESS_AFFIXES } from '../src/v2/content/raids'
+import {
+  MAT_LABELS,
+  BUFF_LABELS,
+  SERIES_FALLBACK,
+  analyzeSquadForRaid,
+  buffLabel,
+  currencyLabel,
+  endlessAffixLabel,
+  esc,
+  findDropSources,
+  fmtNum,
+  formatGridDelta,
+  formatSharedBonus,
+  formatSkillEffects,
+  formatSummonBrief,
+  formatWeaponStats,
+  labelOf,
+  matLabel,
+  pct,
+  renderPips,
+  seriesLabel,
+  simulateGridMetrics,
+  tr
+} from '../src/panel/catalog.js'
+
+const CJK = /[\u4e00-\u9fff]/
+
+describe('panel catalog & frontend-backend parity', () => {
+  test('simulateGridMetrics matches buildGridV2 across stars, skills, awakenings, gems, mastery and type_boost', () => {
+    const weaponById = new Map(WEAPONS.map((w) => [w.id, w]))
+    const weapons: WeaponInstanceV2[] = [
+      ['w1', 'fire_lord_sword', 4, 15, 'attack', 6, null, null],
+      ['w2', 'lord2_sword', 3, 12, 'defense', 5, null, null],
+      ['w3', 'mastery_sword', 2, 10, null, 0, null, null],
+      ['w4', 'type_sword', 1, 8, 'multi', 4, null, null],
+      ['w5', 'ultimate_sword', 5, 20, null, 0, 'highHp', 'cap'],
+      ['w6', 'ancient_fire_sword', 3, 10, null, 0, null, null],
+      ['w7', 'relic_sword', 2, 10, null, 0, null, null]
+    ]
+    const aura = { normal: 1.2, lord: 1.4, elemental: 0.5 }
+    const partyUnitKinds = [['sword', 'axe'], ['sword'], ['sword'], ['staff']] as const
+
+    const backend = buildGridV2(weapons, aura, { partyUnitKinds })
+    const frontend = simulateGridMetrics(weapons, weaponById, aura, partyUnitKinds)
+
+    const approx = (a: number, b: number, label: string) => {
+      assert.ok(Math.abs(a - b) < 1e-6, `${label} mismatch: frontend=${a} vs backend=${b}`)
+    }
+    approx(frontend.attack, backend.attack, 'attack')
+    approx(frontend.normal, backend.normal, 'normal')
+    approx(frontend.lord, backend.lord, 'lord')
+    approx(frontend.relic, backend.relic, 'relic')
+    approx(frontend.highHp, backend.highHp, 'highHp')
+    approx(frontend.lowHp, backend.lowHp, 'lowHp')
+    approx(frontend.crit, backend.crit, 'crit')
+    approx(frontend.hp, backend.hp, 'hp')
+    approx(frontend.cap, backend.cap, 'cap')
+    approx(frontend.trueDamage, backend.trueDamage, 'trueDamage')
+    approx(frontend.double, backend.double, 'double')
+    approx(frontend.triple, backend.triple, 'triple')
+    approx(frontend.echo, backend.echo, 'echo')
+  })
+
+  test('formatGridDelta formats positive and negative deltas cleanly in zh and ops modes', () => {
+    const before = { attack: 1000, lord: 0.2, normal: 0.1, relic: 0, crit: 0.1, cap: 0.05, hp: 0.1, trueDamage: 0 }
+    const after = { attack: 1250, lord: 0.35, normal: 0.05, relic: 0.1, crit: 0.1, cap: 0.1, hp: 0.1, trueDamage: 500 }
+    const zh = formatGridDelta(before, after, false)
+    const ops = formatGridDelta(before, after, true)
+    assert.ok(zh.some((d: { sign: string; text: string }) => d.sign === 'pos' && d.text.includes('攻+250')))
+    assert.ok(zh.some((d: { sign: string; text: string }) => d.sign === 'neg' && d.text.includes('常规-5%')))
+    assert.equal(ops.some((d: { text: string }) => CJK.test(d.text)), false)
+  })
+
+  test('analyzeSquadForRaid detects mono-element, dispel, hits/hitShield, burst and AOE sustain checks', () => {
+    const catalog = {
+      weapons: WEAPONS,
+      classes: CLASSES,
+      allies: ALLIES.map((a) => ({ ...a, kit: getAllyCombatKit(a.id) }))
+    }
+    const mixedPreset = {
+      classId: 'novice',
+      allyIds: ['aria', 'borin', 'celia'],
+      _mainhandElement: 'fire'
+    }
+    const towerRaid = RAIDS.find((r) => r.id === 'trial_tower_guardian')!
+    const towerChecks = analyzeSquadForRaid(mixedPreset, towerRaid, { double: 0.1, triple: 0.05, echo: 0 }, catalog, false)
+    assert.ok(towerChecks.some((c: { tone: string }) => c.tone === 'bad'))
+
+    const monoPreset = {
+      classId: 'arch_chronomancer',
+      allyIds: ['aria', 'gwen', 'ignis_bard'],
+      _mainhandElement: 'fire'
+    }
+    const monoChecks = analyzeSquadForRaid(monoPreset, towerRaid, { double: 0.5, triple: 0.4, echo: 0.2 }, catalog, true)
+    assert.ok(monoChecks.some((c: { tone: string; text: string }) => c.tone === 'good' && c.text.includes('Mono-elem')))
+    assert.equal(monoChecks.some((c: { text: string }) => CJK.test(c.text)), false)
+
+    const ultRaid = RAIDS.find((r) => r.id === 'ultimate')!
+    const ultChecks = analyzeSquadForRaid(mixedPreset, ultRaid, { double: 0, triple: 0, echo: 0 }, catalog, false)
+    assert.ok(ultChecks.some((c: { text: string }) => c.text.includes('段')))
+  })
+
+  test('findDropSources locates raids dropping materials, weapons and summons sorted by tier', () => {
+    const lordCoreRaids = findDropSources('material', 'lord_core', RAIDS)
+    assert.equal(lordCoreRaids.length, 6)
+    assert.equal(lordCoreRaids[0].tier, 1)
+
+    const baneSources = findDropSources('weapon', 'fire_bane', RAIDS)
+    assert.ok(baneSources.some((r: { id: string }) => r.id === 'trial_fire'))
+
+    const summonSources = findDropSources('summon', 'lord_fire', RAIDS)
+    assert.equal(summonSources.length, 1)
+    assert.equal(summonSources[0].id, 'lord')
+  })
+
+  test('all catalog formatters produce valid output with zero CJK leaks in ops mode', () => {
+    assert.equal(esc('<a&"b">'), '&lt;a&amp;&quot;b&quot;&gt;')
+    assert.equal(pct(0.234), '23%')
+    assert.equal(fmtNum(1500000), '1.50M')
+    assert.equal(fmtNum(25400), '25.4K')
+    assert.equal(renderPips(2, 3), '●●○')
+    assert.equal(tr(true, '中文', 'ASCII'), 'ASCII')
+    assert.equal(labelOf(WEAPONS[0], true, 'fb'), WEAPONS[0].opsName)
+
+    for (const key of Object.keys(MAT_LABELS)) {
+      assert.equal(CJK.test(matLabel(key, true)), false)
+    }
+    for (const key of Object.keys(BUFF_LABELS)) {
+      assert.equal(CJK.test(buffLabel(key, true)), false)
+    }
+    for (const key of Object.keys(SERIES_FALLBACK)) {
+      assert.equal(CJK.test(seriesLabel(key, null, true)), false)
+    }
+    for (const cur of ['bronze', 'silver', 'gold', 'stardust']) {
+      assert.equal(CJK.test(currencyLabel(cur, true)), false)
+      assert.ok(currencyLabel(cur, false).length > 0)
+    }
+    for (let layer = 1; layer <= 5; layer++) {
+      assert.equal(CJK.test(endlessAffixLabel(layer, ENDLESS_AFFIXES, true)), false)
+    }
+    for (const w of WEAPONS) {
+      assert.equal(CJK.test(formatWeaponStats(w.stats, true)), false)
+    }
+    for (const c of CLASSES) {
+      assert.equal(CJK.test(formatSharedBonus(c.shared, true)), false)
+      for (const sk of c.skills) {
+        assert.equal(CJK.test(formatSkillEffects(sk.effects, true)), false)
+      }
+    }
+    for (const s of SUMMONS) {
+      assert.equal(CJK.test(formatSummonBrief(s, 3, true)), false)
+    }
+  })
+})
