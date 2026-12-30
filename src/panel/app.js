@@ -60,6 +60,25 @@ let battleInspectUnit = null
 let battleInspectSkill = 0
 let lastAnimatedActionAt = 0
 let prevBattleSnap = null
+let bossBeatTimer = null
+
+function renderUnitBuffPills(u, idx, isGuarding, ops) {
+  const pills = []
+  if (isGuarding) pills.push(`<span class="buff-pill bp-guard">${tr(ops, '防-70%', 'GRD-70%')}</span>`)
+  if ((u.shield || 0) > 0) pills.push(`<span class="buff-pill bp-shield">${tr(ops, '盾', 'SHD')}${fmtNum(u.shield)}</span>`)
+  if ((u.taunt || 0) > 0) pills.push(`<span class="buff-pill bp-taunt">${tr(ops, '嘲讽', 'TNT')}${u.taunt}</span>`)
+  if ((u.endure || 0) > 0) pills.push(`<span class="buff-pill bp-endure">${tr(ops, '免死', 'END')}${u.endure}</span>`)
+  if ((u.evade || 0) > 0) pills.push(`<span class="buff-pill bp-evade">${tr(ops, '闪避', 'EVD')}${u.evade}</span>`)
+  const hasWaterRegen = idx > 0 && u.element === 'water' && u.hp > 0
+  if (hasWaterRegen || (u.debuffs || []).includes('regen')) {
+    pills.push(`<span class="buff-pill bp-regen">${tr(ops, '再生', 'Regen')}</span>`)
+  }
+  for (const db of u.debuffs || []) {
+    if (db === 'regen') continue
+    pills.push(`<span class="buff-pill bp-debuff">${esc(buffLabel(db, ops))}</span>`)
+  }
+  return pills.length ? pills.join('') : `<span class="muted" style="font-size:10px">${tr(ops, '无增益', 'No buffs')}</span>`
+}
 
 let pointerDownInBody = false
 let selectFocused = false
@@ -366,7 +385,7 @@ function renderBattleTab() {
           : t('强力攻击', 'Heavy load')
         return {
           cls: 'boss-status-slot boss-status-omen',
-          text: `${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : ''}${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
+          text: `${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : t('[单体] ', '[1T] ')}${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
         }
       })()
     : b.result
@@ -376,20 +395,29 @@ function renderBattleTab() {
         }
       : {
           cls: 'boss-status-slot boss-status-idle',
-          text: t('交战中 · 正常攻击阶段', 'Engaged · Normal phase')
+          text: t('交战中 · Boss 普攻 [单体]', 'Engaged · Boss normal [1T]')
         }
   const statusSlotHtml = `<div class="${statusSlotMeta.cls}" data-live="boss-status">${esc(statusSlotMeta.text)}</div>`
 
   const la = b.lastAction
-  const bossImpactText = (() => {
-    if (!la) return t('等待首轮交锋…', 'Waiting for first strike…')
-    return ops ? la.ops : la.zh
-  })()
+  const formatBossActionLine = (action) => {
+    if (!action) return t('等待首轮交锋…', 'Waiting for first strike…')
+    const base = ops ? action.ops : action.zh
+    if (action.bossHit) {
+      const bh = action.bossHit
+      const scope = bh.aoe
+        ? t('[全体命中]', '[AOE]')
+        : `${t('[单体→#', '[1T->#')}${(bh.targets?.[0] ?? 0) + 1}]`
+      return `${base} · Boss ${scope}`
+    }
+    return base
+  }
+  const bossImpactText = formatBossActionLine(la)
   const bossFxTone = !la
     ? ''
-    : la.kind === 'attack'
-      ? (la.zh.includes('连锁') ? 'fx-burst' : 'fx-dmg')
-      : la.zh.includes('伤害')
+    : la.burstUnits?.length
+      ? 'fx-burst'
+      : la.kind === 'attack' || la.zh.includes('伤害')
         ? 'fx-dmg'
         : (la.zh.includes('破甲') || la.zh.includes('降攻') || la.zh.includes('充能') || la.zh.includes('驱散'))
           ? 'fx-debuff'
@@ -466,12 +494,19 @@ function renderBattleTab() {
 
   const pre = activePreset()
   const unitCards = (b.units || []).map((u, idx) => {
+    const shieldVal = Math.max(0, Math.round(u.shield || 0))
+    const effDenom = Math.max(1, u.maxHp, u.hp + shieldVal)
+    const hpBarPct = Math.max(0, Math.min(100, Math.round((u.hp / effDenom) * 100)))
+    const shdBarPct = shieldVal > 0 ? Math.max(0, Math.min(100 - hpBarPct, Math.round((shieldVal / effDenom) * 100))) : 0
     const hpRatio = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)))
     const chgRatio = Math.max(0, Math.min(100, Math.round((u.charge / Math.max(1, u.chargeMax)) * 100)))
+    const chgReady = u.charge >= 100
     const def = idx === 0 ? byId(catalog?.classes, u.id) : byId(catalog?.allies, u.id)
     const skills = def?.skills || []
     const canManual = !b.faEnabled && boss && !b.result && u.hp > 0
+    const isGuarding = Boolean((u.guard || b.guardAllQueued) && u.hp > 0)
     const isActingUnit = b.lastAction?.kind === 'skill' && b.lastAction.unitIndex === idx
+    const isBurstUnit = Boolean(b.lastAction?.burstUnits?.includes(idx))
     const isDrawerOpen = battleInspectUnit === idx
     const skillChipsHtml = skills.map((sk, sIdx) => {
       const cd = u.skillCds?.[sIdx] || 0
@@ -489,27 +524,31 @@ function renderBattleTab() {
     }).join('')
 
     const guardBtnHtml = canManual
-      ? `<button class="btn btn-xs ${u.guard ? 'btn-active' : ''}" data-act="guard-unit" data-unit="${idx}">${u.guard ? t('已防', 'GRD') : t('防', 'Guard')}</button>`
-      : `<span class="mono muted" data-live="u-hp-pct-${idx}" style="font-size:10px">${hpRatio}%</span>`
+      ? `<button class="btn btn-xs ${isGuarding ? 'btn-active' : ''}" data-act="guard-unit" data-unit="${idx}">${isGuarding ? t('防-70%', 'GRD') : t('防', 'Guard')}</button>`
+      : isGuarding
+        ? `<span class="guard-pill" data-live="u-guard-${idx}">${t('防御-70%', 'GRD-70%')}</span>`
+        : `<span class="mono muted" data-live="u-hp-pct-${idx}" style="font-size:10px">${hpRatio}%</span>`
 
-    const tags = [
-      u.guard ? t('防御', 'GRD') : '',
-      u.taunt > 0 ? `${t('嘲讽', 'TNT')}${u.taunt}` : '',
-      u.shield > 0 ? `${t('盾', 'SHD')}${u.shield}` : '',
-      u.endure > 0 ? `${t('免死', 'END')}${u.endure}` : '',
-      u.evade > 0 ? `${t('闪避', 'EVD')}${u.evade}` : '',
-      ...(u.debuffs || []).map((db) => buffLabel(db, ops))
-    ].filter(Boolean)
+    const buffPillsHtml = renderUnitBuffPills(u, idx, isGuarding, ops)
     const castSk = isActingUnit ? skills[b.lastAction.skillIndex] : null
     const castLine = isActingUnit && b.lastAction
       ? (ops ? b.lastAction.ops : b.lastAction.zh).replace(/^#\d+\s+\S+\s+/, '▶ ')
-      : ''
-    const statusText = castLine || (tags.length ? tags.join(' · ') : t('无状态', 'Normal'))
-    const statusFxCls = castLine && castSk ? `fx-text fx-text-${castSk.color}` : ''
-    const chargeText = u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`
+      : isBurstUnit
+        ? `${t('★ 释放必杀', '★ BURST')}${b.lastAction?.burstBonusZh ? ` · ${ops ? b.lastAction.burstBonusOps : b.lastAction.burstBonusZh}` : ''}`
+        : ''
+    const statusText = castLine || t('待命中', 'Ready')
+    const statusFxCls = isBurstUnit
+      ? 'fx-text-burst'
+      : castLine && castSk
+        ? `fx-text fx-text-${castSk.color}`
+        : ''
+    const chargeText = `${u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`}${chgReady ? (u.charge >= 200 ? '⚡⚡' : '⚡') : ''}`
+    const hpMeterHtml = shieldVal > 0
+      ? `${fmtNum(u.hp)}<span class="shield-num">+${fmtNum(shieldVal)}</span>`
+      : `${fmtNum(u.hp)}/${fmtNum(u.maxHp)}`
 
     return `
-      <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''} ${isActingUnit ? 'unit-acting' : ''} ${isDrawerOpen ? 'unit-selected' : ''}" data-live="u-card-${idx}">
+      <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''} ${isActingUnit ? 'unit-acting' : ''} ${isGuarding ? 'unit-guarding' : ''} ${isDrawerOpen ? 'unit-selected' : ''}" data-live="u-card-${idx}">
         <span class="fx-float-tag mono" data-live="u-float-${idx}"></span>
         <div class="unit-card-head">
           <button class="unit-head-btn" data-act="toggle-battle-unit" data-unit="${idx}" title="${t('查看与操作角色技能', 'Inspect / cast unit skills')}">
@@ -523,14 +562,15 @@ function renderBattleTab() {
         <div class="skill-chip-row">${skillChipsHtml}</div>
         <div class="meter-row">
           <span class="meter-lbl">${t('生命', 'HP')}</span>
-          <div class="bar grow"><div class="bar-fill bar-hp" data-live="u-hp-bar-${idx}" style="width:${hpRatio}%"></div></div>
-          <span class="meter-val mono" data-live="u-hp-txt-${idx}">${fmtNum(u.hp)}/${fmtNum(u.maxHp)}</span>
+          <div class="bar bar-hp-stack grow"><div class="bar-fill bar-hp" data-live="u-hp-bar-${idx}" style="width:${hpBarPct}%"></div><div class="bar-fill bar-shield" data-live="u-shd-bar-${idx}" style="width:${shdBarPct}%"></div></div>
+          <span class="meter-val mono" data-live="u-hp-txt-${idx}">${hpMeterHtml}</span>
         </div>
         <div class="meter-row">
           <span class="meter-lbl">${t('必杀', 'Bst')}</span>
-          <div class="bar grow"><div class="bar-fill bar-charge" data-live="u-chg-bar-${idx}" style="width:${chgRatio}%"></div></div>
-          <span class="meter-val mono" data-live="u-chg-txt-${idx}">${chargeText}</span>
+          <div class="bar grow"><div class="bar-fill bar-charge ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-bar-${idx}" style="width:${chgRatio}%"></div></div>
+          <span class="meter-val mono ${chgReady ? 'charge-ready' : ''}" data-live="u-chg-txt-${idx}">${chargeText}</span>
         </div>
+        <div class="unit-buff-bar" data-live="u-buffs-${idx}">${buffPillsHtml}</div>
         <div class="unit-status-line muted ${statusFxCls}" data-live="u-status-${idx}" title="${esc(statusText)}">${esc(statusText)}</div>
       </div>`
   }).join('')
@@ -626,7 +666,7 @@ function renderBattleTab() {
     </div>
     ${bossCard}
     ${controlBar}
-    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}</span><span class="muted">${b.faEnabled ? t('点角色或技能查看 / 手动插队施放', 'Click unit/skill to inspect or cast') : t('点就绪技能直放 · 点角色看详情', 'Click ready skill to cast')}</span></div><div class="squad-grid-2x2">${unitCards}</div>${battleDrawerHtml}</div>` : ''}
+    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}${b.guardAllQueued ? ` <span class="guard-pill">${t('全队防御 -70%', 'Guard All -70%')}</span>` : ''}</span><span class="muted">${b.faEnabled ? t('点角色/技能查看或施放', 'Click unit/skill') : t('点就绪技能直放', 'Click ready skill')}</span></div><div class="squad-grid-2x2">${unitCards}</div>${battleDrawerHtml}</div>` : ''}
     ${manualSummonHtml}
     ${turnBtn}
     ${consumablesCard}
@@ -1594,7 +1634,7 @@ function patchBattleLive() {
   const statusEl = slotBody.querySelector('[data-live="boss-status"]')
   if (statusEl) {
     let nextCls = 'boss-status-slot boss-status-idle'
-    let nextTxt = t('交战中 · 正常攻击阶段', 'Engaged · Normal phase')
+    let nextTxt = t('交战中 · Boss 普攻 [单体]', 'Engaged · Boss normal [1T]')
     if (b.pendingOmen) {
       const ruleMeta = OMEN_RULE_LABELS[b.pendingOmen.cancelRule.kind]
       const ruleName = ruleMeta ? (ops ? ruleMeta.ops : ruleMeta.zh) : b.pendingOmen.cancelRule.kind
@@ -1602,7 +1642,7 @@ function patchBattleLive() {
         ? labelOf([bossRaid.chargeOmen, ...(bossRaid.hpTriggers || []).map((x) => x.omen)].find((o) => o.id === b.pendingOmen.id) || bossRaid.chargeOmen, ops, t('强力攻击', 'Heavy load'))
         : t('强力攻击', 'Heavy load')
       nextCls = 'boss-status-slot boss-status-omen'
-      nextTxt = `${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : ''}${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
+      nextTxt = `${t('预警', 'ALERT')}: ${b.pendingOmen.aoe ? t('[全体] ', '[AOE] ') : t('[单体] ', '[1T] ')}${omenName} · ${t('解除', 'Cancel')}: ${ruleName} (${Math.round(b.pendingOmen.progress)}/${b.pendingOmen.cancelRule.target})`
     } else if (b.result) {
       nextCls = 'boss-status-slot boss-status-result'
       nextTxt = b.result === 'won' ? t('已胜利，准备下一轮…', 'Cleared, restarting…') : t('战败重整中…', 'Wiped, regrouping…')
@@ -1657,12 +1697,15 @@ function patchBattleLive() {
 
   const bossFxEl = slotBody.querySelector('[data-live="boss-fx"]')
   if (bossFxEl) {
-    const fxTxt = la ? (ops ? la.ops : la.zh) : t('等待首轮交锋…', 'Waiting for first strike…')
+    const baseTxt = la ? (ops ? la.ops : la.zh) : t('等待首轮交锋…', 'Waiting for first strike…')
+    const fxTxt = la?.bossHit
+      ? `${baseTxt} · Boss ${la.bossHit.aoe ? t('[全体命中]', '[AOE]') : `${t('[单体→#', '[1T->#')}${(la.bossHit.targets?.[0] ?? 0) + 1}]`}`
+      : baseTxt
     const fxTone = !la
       ? ''
-      : la.kind === 'attack'
-        ? (la.zh.includes('连锁') ? 'fx-burst' : 'fx-dmg')
-        : la.zh.includes('伤害')
+      : la.burstUnits?.length
+        ? 'fx-burst'
+        : la.kind === 'attack' || la.zh.includes('伤害')
           ? 'fx-dmg'
           : (la.zh.includes('破甲') || la.zh.includes('降攻') || la.zh.includes('充能') || la.zh.includes('驱散'))
             ? 'fx-debuff'
@@ -1677,103 +1720,167 @@ function patchBattleLive() {
 
   const bossCardEl = slotBody.querySelector('[data-live="boss-card"]')
   const bossFloatEl = slotBody.querySelector('[data-live="boss-float"]')
+  const burstCount = la?.burstUnits?.length || 0
+  const chainDmg = la?.chainDamage || 0
+  const hasBossBeat = Boolean(isNewAction && la?.bossHit && la.kind === 'attack' && !ops)
+  if (isNewAction && bossBeatTimer) {
+    clearTimeout(bossBeatTimer)
+    bossBeatTimer = null
+  }
   if (sameFight && (bossDmgDelta > 0 || bossDebuffed || bossShieldDelta > 0)) {
-    triggerAnim(bossCardEl, 'fx-boss-hit')
-    const isChain = Boolean(la?.kind === 'attack' && la.zh.includes('连锁'))
+    triggerAnim(bossCardEl, burstCount > 0 ? 'fx-boss-burst' : 'fx-boss-hit')
     const tagParts = []
+    if (burstCount >= 2) tagParts.push(`${burstCount}${t('连锁', 'x')} `)
+    else if (burstCount === 1) tagParts.push(t('★必杀 ', '★ '))
     if (bossDmgDelta > 0) tagParts.push(`-${fmtNum(bossDmgDelta)}`)
-    if (bossShieldDelta > 0) tagParts.push(`${t('破盾', 'Shd')}-${bossShieldDelta}`)
+    if (chainDmg > 0) tagParts.push(` (${t('连锁+', 'Chain+')}${fmtNum(chainDmg)})`)
+    if (bossShieldDelta > 0) tagParts.push(` ${t('破盾', 'Shd')}-${bossShieldDelta}`)
     if (bossDebuffed && bossDmgDelta === 0) tagParts.push(t('弱体命中', 'Debuff'))
-    showFloatTag(bossFloatEl, tagParts.join(' · '), isChain ? 'tag-burst' : bossDmgDelta > 0 ? 'tag-dmg' : 'tag-debuff')
-  } else if (anyUnitDamaged) {
+    showFloatTag(bossFloatEl, tagParts.join('').trim(), burstCount > 0 ? 'tag-burst' : bossDmgDelta > 0 ? 'tag-dmg' : 'tag-debuff')
+  } else if (isNewAction && la?.bossHit && !hasBossBeat) {
+    triggerAnim(bossCardEl, la.bossHit.aoe ? 'fx-boss-aoe' : 'fx-boss-atk')
+    if (la.bossHit.aoe) showFloatTag(bossFloatEl, t('全体重击!', 'AOE!'), 'tag-hit')
+  } else if (anyUnitDamaged && !hasBossBeat) {
     triggerAnim(bossCardEl, 'fx-boss-atk')
   }
 
-  const isSquadBuffSkill = Boolean(
-    isNewAction && la?.kind === 'skill' && (la.zh.includes('全队') || la.zh.includes('复活'))
-  )
+  const affectedByUnit = new Map()
+  if (isNewAction && Array.isArray(la?.affectedUnits)) {
+    for (const af of la.affectedUnits) {
+      if (!affectedByUnit.has(af.index)) affectedByUnit.set(af.index, af)
+    }
+  }
+  const bossHitAoe = Boolean(isNewAction && la?.bossHit?.aoe)
+  const bossHitTargets = new Set(isNewAction && Array.isArray(la?.bossHit?.targets) ? la.bossHit.targets : [])
+  const deferredBossHits = []
 
   for (let idx = 0; idx < units.length; idx++) {
     const u = units[idx]
     const pu = sameFight ? prevBattleSnap.units[idx] : null
     const isActing = la?.kind === 'skill' && la.unitIndex === idx
+    const isBurstUnit = Boolean(la?.burstUnits?.includes(idx))
+    const isGuarding = Boolean((u.guard || b.guardAllQueued) && u.hp > 0)
     const def = idx === 0 ? byId(catalog?.classes, u.id) : byId(catalog?.allies, u.id)
     const skills = def?.skills || []
+    const shieldVal = Math.max(0, Math.round(u.shield || 0))
+    const effDenom = Math.max(1, u.maxHp, u.hp + shieldVal)
+    const hpBarPct = Math.max(0, Math.min(100, Math.round((u.hp / effDenom) * 100)))
+    const shdBarPct = shieldVal > 0 ? Math.max(0, Math.min(100 - hpBarPct, Math.round((shieldVal / effDenom) * 100))) : 0
     const hpRatio = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)))
     const chgRatio = Math.max(0, Math.min(100, Math.round((u.charge / Math.max(1, u.chargeMax)) * 100)))
+    const chgReady = u.charge >= 100
     const hpDrop = pu ? Math.max(0, pu.hp - u.hp) : 0
     const hpGain = pu ? Math.max(0, u.hp - pu.hp) : 0
     const shieldDrop = pu ? Math.max(0, pu.shield - u.shield) : 0
-    const shieldGain = pu ? Math.max(0, u.shield - pu.shield) : 0
     const chargeDrop = pu ? Math.max(0, pu.charge - u.charge) : 0
     const chargeGain = pu ? Math.max(0, u.charge - pu.charge) : 0
     const evaded = Boolean(pu && u.evade < pu.evade)
     const endured = Boolean(pu && u.endure < pu.endure)
+    const wasTargetedByBoss = bossHitTargets.has(idx)
+    const af = affectedByUnit.get(idx)
     const cardEl = slotBody.querySelector(`[data-live="u-card-${idx}"]`)
     const uFloatEl = slotBody.querySelector(`[data-live="u-float-${idx}"]`)
     if (cardEl) {
       cardEl.classList.toggle('unit-dead', u.hp <= 0)
       cardEl.classList.toggle('unit-acting', isActing)
-      if (hpDrop > 0 || shieldDrop > 0 || endured) {
-        triggerAnim(cardEl, 'fx-unit-hit')
+      cardEl.classList.toggle('unit-guarding', isGuarding)
+
+      if (hasBossBeat && (wasTargetedByBoss || hpDrop > 0 || shieldDrop > 0 || endured || evaded)) {
+        const scopePre = bossHitAoe ? t('全体 ', 'AOE ') : u.taunt > 0 ? t('嘲讽 ', 'TNT ') : t('单体 ', '1T ')
         const hitTxt = endured
-          ? `${t('免死!', 'ENDURE!')} -${fmtNum(hpDrop)}`
-          : hpDrop > 0
-            ? `-${fmtNum(hpDrop)}`
-            : `${t('盾抵', 'SHD')} -${fmtNum(shieldDrop)}`
-        showFloatTag(uFloatEl, hitTxt, 'tag-hit')
-      } else if (evaded) {
-        triggerAnim(cardEl, 'fx-lunge')
-        showFloatTag(uFloatEl, t('闪避!', 'EVADE!'), 'tag-buff')
+          ? `${scopePre}${t('免死!', 'ENDURE!')} -${fmtNum(hpDrop)}`
+          : evaded
+            ? `${scopePre}${t('闪避!', 'EVADE!')}`
+            : hpDrop > 0
+              ? `${scopePre}-${fmtNum(hpDrop)}`
+              : shieldDrop > 0
+                ? `${scopePre}${t('盾抵', 'SHD')} -${fmtNum(shieldDrop)}`
+                : `${scopePre}${t('受击', 'HIT')}`
+        deferredBossHits.push({ idx, hitTxt, evaded })
+      }
+
+      // Beat 1: player skill / burst / attack / heal / gauge buildup
+      if (isNewAction && isBurstUnit) {
+        triggerAnim(cardEl, 'fx-unit-burst')
+        const bLbl = chargeDrop >= 200 ? t('★★双发必杀!', '2x BURST!') : t('★必杀!', 'BURST!')
+        showFloatTag(uFloatEl, bLbl, 'tag-burst')
+      } else if (!hasBossBeat && (hpDrop > 0 || shieldDrop > 0 || endured || wasTargetedByBoss)) {
+        triggerAnim(cardEl, bossHitAoe ? 'fx-unit-aoe' : 'fx-unit-hit')
+        const scopePre = bossHitAoe ? t('全体 ', 'AOE ') : u.taunt > 0 ? t('嘲讽 ', 'TNT ') : t('单体 ', '1T ')
+        const hitTxt = endured
+          ? `${scopePre}${t('免死!', 'ENDURE!')} -${fmtNum(hpDrop)}`
+          : evaded
+            ? `${scopePre}${t('闪避!', 'EVADE!')}`
+            : hpDrop > 0
+              ? `${scopePre}-${fmtNum(hpDrop)}`
+              : shieldDrop > 0
+                ? `${scopePre}${t('盾抵', 'SHD')} -${fmtNum(shieldDrop)}`
+                : `${scopePre}${t('受击', 'HIT')}`
+        showFloatTag(uFloatEl, hitTxt, evaded ? 'tag-buff' : 'tag-hit')
       } else if (isNewAction && isActing) {
         const castSk = skills[la.skillIndex]
         const colorCls = castSk ? `fx-cast-${castSk.color}` : 'fx-cast-yellow'
         triggerAnim(cardEl, colorCls)
         const skName = castSk ? labelOf(castSk, ops, castSk.id) : ''
         const tagTone = castSk?.color === 'red' ? 'tag-dmg' : castSk?.color === 'blue' ? 'tag-debuff' : castSk?.color === 'green' ? 'tag-heal' : 'tag-buff'
-        if (skName) showFloatTag(uFloatEl, `${skName}!`, tagTone)
+        const afTxt = af ? ` ${ops ? af.tagOps : af.tagZh}` : ''
+        if (skName) showFloatTag(uFloatEl, `${skName}${afTxt}`, tagTone)
+      } else if (af) {
+        triggerAnim(cardEl, af.tone === 'heal' || af.tone === 'cleanse' ? 'fx-unit-heal' : 'fx-buffed')
+        const toneCls = af.tone === 'heal' ? 'tag-heal' : af.tone === 'cleanse' ? 'tag-debuff' : 'tag-buff'
+        showFloatTag(uFloatEl, ops ? af.tagOps : af.tagZh, toneCls)
       } else if (hpGain > 0) {
         triggerAnim(cardEl, 'fx-unit-heal')
         showFloatTag(uFloatEl, `+${fmtNum(hpGain)}`, 'tag-heal')
-      } else if (chargeDrop >= 100) {
-        triggerAnim(cardEl, 'fx-lunge')
-        showFloatTag(uFloatEl, chargeDrop >= 200 ? t('双发必杀!', '2x BURST!') : t('必杀!', 'BURST!'), 'tag-burst')
-      } else if (shieldGain > 0 || (isSquadBuffSkill && chargeGain > 0)) {
-        triggerAnim(cardEl, 'fx-buffed')
-        const bTxt = shieldGain > 0 ? `+${t('盾', 'SHD')}${fmtNum(shieldGain)}` : `+${chargeGain}%`
-        showFloatTag(uFloatEl, bTxt, 'tag-buff')
       } else if (isNewAction && la?.kind === 'attack' && u.hp > 0 && !u.guard) {
         triggerAnim(cardEl, 'fx-lunge')
+        if (chargeGain > 0) {
+          const hitLbl = chargeGain >= 37 ? t('三连', '3H') : chargeGain >= 22 ? t('二连', '2H') : ''
+          showFloatTag(uFloatEl, `${hitLbl ? `${hitLbl} ` : ''}${t('必杀', 'Bst')}+${chargeGain}%`, 'tag-buff')
+        }
       }
     }
     const hpPctEl = slotBody.querySelector(`[data-live="u-hp-pct-${idx}"]`)
-    if (hpPctEl) hpPctEl.textContent = `${hpRatio}%`
+    if (hpPctEl) setText(hpPctEl, `${hpRatio}%`)
     const uHpBar = slotBody.querySelector(`[data-live="u-hp-bar-${idx}"]`)
-    if (uHpBar) uHpBar.style.width = `${hpRatio}%`
+    if (uHpBar && uHpBar.style.width !== `${hpBarPct}%`) uHpBar.style.width = `${hpBarPct}%`
+    const uShdBar = slotBody.querySelector(`[data-live="u-shd-bar-${idx}"]`)
+    if (uShdBar && uShdBar.style.width !== `${shdBarPct}%`) uShdBar.style.width = `${shdBarPct}%`
     const uHpTxt = slotBody.querySelector(`[data-live="u-hp-txt-${idx}"]`)
-    if (uHpTxt) uHpTxt.textContent = `${fmtNum(u.hp)}/${fmtNum(u.maxHp)}`
+    if (uHpTxt) {
+      const nextHtml = shieldVal > 0
+        ? `${fmtNum(u.hp)}<span class="shield-num">+${fmtNum(shieldVal)}</span>`
+        : `${fmtNum(u.hp)}/${fmtNum(u.maxHp)}`
+      if (uHpTxt.innerHTML !== nextHtml) uHpTxt.innerHTML = nextHtml
+    }
     const uChgBar = slotBody.querySelector(`[data-live="u-chg-bar-${idx}"]`)
-    if (uChgBar) uChgBar.style.width = `${chgRatio}%`
+    if (uChgBar) {
+      if (uChgBar.style.width !== `${chgRatio}%`) uChgBar.style.width = `${chgRatio}%`
+      uChgBar.classList.toggle('charge-ready', chgReady)
+    }
     const uChgTxt = slotBody.querySelector(`[data-live="u-chg-txt-${idx}"]`)
-    if (uChgTxt) uChgTxt.textContent = u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`
-    const tags = [
-      u.guard ? t('防御', 'GRD') : '',
-      u.taunt > 0 ? `${t('嘲讽', 'TNT')}${u.taunt}` : '',
-      u.shield > 0 ? `${t('盾', 'SHD')}${u.shield}` : '',
-      u.endure > 0 ? `${t('免死', 'END')}${u.endure}` : '',
-      u.evade > 0 ? `${t('闪避', 'EVD')}${u.evade}` : '',
-      ...(u.debuffs || []).map((db) => buffLabel(db, ops))
-    ].filter(Boolean)
+    if (uChgTxt) {
+      setText(uChgTxt, `${u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`}${chgReady ? (u.charge >= 200 ? '⚡⚡' : '⚡') : ''}`)
+      uChgTxt.classList.toggle('charge-ready', chgReady)
+    }
+    const uBuffsEl = slotBody.querySelector(`[data-live="u-buffs-${idx}"]`)
+    if (uBuffsEl) {
+      const nextBuffsHtml = renderUnitBuffPills(u, idx, isGuarding, ops)
+      if (uBuffsEl.innerHTML !== nextBuffsHtml) uBuffsEl.innerHTML = nextBuffsHtml
+    }
     const uStatus = slotBody.querySelector(`[data-live="u-status-${idx}"]`)
     if (uStatus) {
       const castSk = isActing ? skills[la.skillIndex] : null
       const castLine = isActing && la
         ? (ops ? la.ops : la.zh).replace(/^#\d+\s+\S+\s+/, '▶ ')
-        : ''
-      const txt = castLine || (tags.length ? tags.join(' · ') : t('无状态', 'Normal'))
-      uStatus.textContent = txt
+        : isBurstUnit
+          ? `${t('★ 释放必杀', '★ BURST')}${la?.burstBonusZh ? ` · ${ops ? la.burstBonusOps : la.burstBonusZh}` : ''}`
+          : ''
+      const txt = castLine || t('待命中', 'Ready')
+      setText(uStatus, txt)
       uStatus.title = txt
-      uStatus.className = `unit-status-line muted${castLine && castSk ? ` fx-text fx-text-${castSk.color}` : ''}`
+      const nextCls = `unit-status-line muted${isBurstUnit ? ' fx-text-burst' : castLine && castSk ? ` fx-text fx-text-${castSk.color}` : ''}`
+      if (uStatus.className !== nextCls) uStatus.className = nextCls
     }
     for (let sIdx = 0; sIdx < 3; sIdx++) {
       const cd = u.skillCds?.[sIdx] || 0
@@ -1793,6 +1900,34 @@ function patchBattleLive() {
     }
     const gUnitBtn = slotBody.querySelector(`[data-live="cons-green-u-${idx}"]`)
     if (gUnitBtn) gUnitBtn.disabled = Boolean(b.result) || b.potionsLeft.green <= 0 || boss.noPotion > 0 || u.hp <= 0 || u.hp >= u.maxHp
+  }
+
+  // Beat 2 (520ms after player attack/burst): clearly show Boss retaliation & targeted unit(s)!
+  if (hasBossBeat && la?.bossHit) {
+    const bh = la.bossHit
+    const beatDelay = Math.max(220, Math.round(520 / (p.settings?.battleSpeed || 1)))
+    bossBeatTimer = setTimeout(() => {
+      bossBeatTimer = null
+      if (!slotBody || activeTab !== 'battle' || opsMode()) return
+      const bCard = slotBody.querySelector('[data-live="boss-card"]')
+      const bFloat = slotBody.querySelector('[data-live="boss-float"]')
+      triggerAnim(bCard, bh.aoe ? 'fx-boss-aoe' : 'fx-boss-atk')
+      const bossCall = bh.aoe
+        ? `${t('Boss 全体', 'Boss AOE')}${bh.omenZh ? `·${bh.omenZh}` : '!'}`
+        : `${t('Boss 单体→#', 'Boss 1T->#')}${(bh.targets?.[0] ?? 0) + 1}`
+      showFloatTag(bFloat, bossCall, 'tag-hit')
+      for (const item of deferredBossHits) {
+        const uCard = slotBody.querySelector(`[data-live="u-card-${item.idx}"]`)
+        const uFloat = slotBody.querySelector(`[data-live="u-float-${item.idx}"]`)
+        const uSt = slotBody.querySelector(`[data-live="u-status-${item.idx}"]`)
+        triggerAnim(uCard, bh.aoe ? 'fx-unit-aoe' : 'fx-unit-hit')
+        showFloatTag(uFloat, item.hitTxt, item.evaded ? 'tag-buff' : 'tag-hit')
+        if (uSt) {
+          uSt.textContent = `← ${item.hitTxt}`
+          uSt.className = 'unit-status-line muted status-has-debuff'
+        }
+      }
+    }, beatDelay)
   }
 
   if (battleInspectUnit !== null && units[battleInspectUnit]) {

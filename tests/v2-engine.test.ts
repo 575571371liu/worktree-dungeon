@@ -443,8 +443,8 @@ describe('hardcore balance',()=>{
  test('full auto steps skills sequentially one by one along action timeline before attack',()=>{
   let s=started('lord')
   s.battle.faEnabled=true
-  // Step 1 (900ms at 1x): only unit #1 skill #1 (novice 重击) fires
-  let out=stepBattleTick(s.player,s.roster,s.battle,900,0,random,1)
+  // Step 1 (1200ms at 1x): only unit #1 skill #1 (novice 重击) fires
+  let out=stepBattleTick(s.player,s.roster,s.battle,1200,0,random,1)
   assert.equal(out.battle.turn,1)
   assert.equal(out.battle.lastAction?.kind,'skill')
   assert.equal(out.battle.lastAction?.unitIndex,0)
@@ -454,20 +454,29 @@ describe('hardcore balance',()=>{
   assert.ok(out.battle.units[0].skillCds[0]>0)
   assert.equal(out.battle.units[0].skillCds[1],0)
   assert.equal(out.battle.units[1].skillCds[0],0)
-  // Step 2 (0.5x slow speed requires 1800ms: 900ms alone does not fire yet, +900ms fires skill #2)
+  // Step 2 (0.5x slow speed requires 2400ms: 1200ms alone does not fire yet, +1200ms fires skill #2)
   out.player.settings.battleSpeed=0.5
-  out=stepBattleTick(out.player,out.roster,out.battle,900,0,random,2)
+  out=stepBattleTick(out.player,out.roster,out.battle,1200,0,random,2)
   assert.equal(out.battle.units[0].skillCds[1],0)
-  out=stepBattleTick(out.player,out.roster,out.battle,900,0,random,3)
+  out=stepBattleTick(out.player,out.roster,out.battle,1200,0,random,3)
   assert.equal(out.battle.lastAction?.unitIndex,0)
   assert.equal(out.battle.lastAction?.skillIndex,1)
   assert.ok(out.battle.units[0].skillCds[1]>0)
   assert.equal(out.battle.units[1].skillCds[0],0)
-  // 2x speed cuts step interval in half (450ms fires skill #3 cleanly)
+  // 2x speed cuts step interval in half (600ms fires skill #3 cleanly)
   out.player.settings.battleSpeed=2
-  out=stepBattleTick(out.player,out.roster,out.battle,450,0,random,4)
+  out=stepBattleTick(out.player,out.roster,out.battle,600,0,random,4)
   assert.equal(out.battle.lastAction?.unitIndex,0)
   assert.equal(out.battle.lastAction?.skillIndex,2)
+  assert.ok((out.battle.lastAction?.affectedUnits?.length||0)===4)
+  // Chain burst records burstUnits, chainDamage, and bossHit target scope
+  out.battle.units[0].charge=100
+  out.battle.units[1].charge=100
+  const burstTurn=executeBattleTurn(out.player,out.roster,out.battle,random,5)
+  assert.deepEqual(burstTurn.battle.lastAction?.burstUnits,[0,1])
+  assert.ok((burstTurn.battle.lastAction?.chainDamage||0)>0)
+  assert.ok(burstTurn.battle.lastAction?.bossHit && burstTurn.battle.lastAction.bossHit.targets.length>=1)
+  assert.equal(/[\u4e00-\u9fff]/.test(burstTurn.battle.lastAction?.ops||''),false)
  })
  test('ally leveling, uncap, awake and passives/ougi bonus scale combat cleanly',()=>{
   let s=started('tutorial')

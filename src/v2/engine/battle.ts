@@ -6,7 +6,7 @@ import { CLASS_BY_ID, type SkillEffect } from '../content/classes'
 import { getEndlessScaling, RAID_BY_ID, type OmenDef } from '../content/raids'
 import { SUMMON_BY_ID } from '../content/summons'
 import { WEAPON_BY_ID } from '../../content/weapons'
-import type { V2BattleLogEntry, V2BattleState, V2PlayerState, V2RosterState } from '../protocol'
+import type { V2BattleLogEntry, V2BattleState, V2PlayerState, V2RosterState, V2UnitFxTag } from '../protocol'
 import { buildParty } from './party'
 import { addWeapon } from './forge'
 import { grantAllyXp, grantPlayerAndClassXp, updateRaidProgress } from './progression'
@@ -197,7 +197,7 @@ function effects(
   es: SkillEffect[],
   rng: () => number,
   now = 0
-): { damage: number; zhParts: string[]; opsParts: string[] } {
+): { damage: number; zhParts: string[]; opsParts: string[]; affectedUnits: V2UnitFxTag[] } {
   const boss = b.boss!
   const unit = b.units[unitIndex]
   const { grid, aura } = getGridForRoster(roster)
@@ -205,8 +205,11 @@ function effects(
   let totalDamage = 0
   const zhParts: string[] = []
   const opsParts: string[] = []
+  const affectedUnits: V2UnitFxTag[] = []
+  const targetIndices = (all: boolean) => (all ? b.units.map((_, i) => i) : [unitIndex])
   for (const e of es) {
-    const targets = e.target === 'all' ? b.units : [unit]
+    const idxs = targetIndices(e.target === 'all')
+    const targets = idxs.map((i) => b.units[i]).filter(Boolean)
     switch (e.kind) {
       case 'damage': {
         const rawBase = (unit.attack * e.amount) / (1 - boss.defenseDown) * (boss.vulnerable > 0 ? 1.2 : 1) * bossMitigation
@@ -255,57 +258,104 @@ function effects(
           opsParts.push('Dispelled')
         }
         break
-      case 'cleanse':
-        targets.forEach((u) => u.debuffs.splice(0, e.amount))
-        zhParts.push('净化异常')
-        opsParts.push('Cleansed')
+      case 'cleanse': {
+        const cleanedNamesZh: string[] = []
+        const cleanedNamesOps: string[] = []
+        for (const i of idxs) {
+          const u = b.units[i]
+          if (!u || u.hp <= 0) continue
+          const removed = u.debuffs.splice(0, e.amount)
+          const lbl = unitLabel(u.id, i === 0)
+          if (removed.length > 0) {
+            cleanedNamesZh.push(`#${i + 1}${lbl.zh}`)
+            cleanedNamesOps.push(`#${i + 1}`)
+            affectedUnits.push({ index: i, tagZh: '净化异常!', tagOps: 'Cleansed', tone: 'cleanse' })
+          } else {
+            affectedUnits.push({ index: i, tagZh: '净化', tagOps: 'Cleanse', tone: 'cleanse' })
+          }
+        }
+        zhParts.push(cleanedNamesZh.length ? `净化 ${cleanedNamesZh.join('/')}` : `${e.target === 'all' ? '全队' : ''}净化`)
+        opsParts.push(cleanedNamesOps.length ? `Cleansed ${cleanedNamesOps.join('/')}` : 'Cleansed')
         break
+      }
       case 'taunt':
         unit.taunt = Math.max(unit.taunt, e.amount)
-        zhParts.push(`嘲讽${e.amount}回`)
-        opsParts.push(`Taunt ${e.amount}T`)
+        affectedUnits.push({ index: unitIndex, tagZh: `嘲讽${e.amount}回`, tagOps: `Taunt ${e.amount}T`, tone: 'buff' })
+        zhParts.push(`#${unitIndex + 1}嘲讽${e.amount}回`)
+        opsParts.push(`#${unitIndex + 1} Taunt ${e.amount}T`)
         break
       case 'endure':
         unit.endure += e.amount
-        zhParts.push(`免死+${e.amount}`)
-        opsParts.push(`Endure+${e.amount}`)
+        affectedUnits.push({ index: unitIndex, tagZh: '免死+', tagOps: 'Endure+', tone: 'buff' })
+        zhParts.push(`#${unitIndex + 1}免死+${e.amount}`)
+        opsParts.push(`#${unitIndex + 1} Endure+${e.amount}`)
         break
       case 'evade':
         unit.evade += e.amount
-        zhParts.push(`闪避+${e.amount}`)
-        opsParts.push(`Evade+${e.amount}`)
+        affectedUnits.push({ index: unitIndex, tagZh: '闪避+', tagOps: 'Evade+', tone: 'buff' })
+        zhParts.push(`#${unitIndex + 1}闪避+${e.amount}`)
+        opsParts.push(`#${unitIndex + 1} Evade+${e.amount}`)
         break
       case 'shield':
-        targets.forEach((u) => (u.shield += e.amount))
-        zhParts.push(`${e.target === 'all' ? '全队' : ''}护盾+${e.amount}`)
-        opsParts.push(`Shield+${e.amount}`)
+        for (const i of idxs) {
+          const u = b.units[i]
+          if (!u || u.hp <= 0) continue
+          u.shield += e.amount
+          affectedUnits.push({ index: i, tagZh: `+盾${e.amount}`, tagOps: `+SHD ${e.amount}`, tone: 'buff' })
+        }
+        zhParts.push(`${e.target === 'all' ? '全队' : `#${unitIndex + 1}`}护盾+${e.amount}`)
+        opsParts.push(`${e.target === 'all' ? 'Squad ' : `#${unitIndex + 1} `}Shield+${e.amount}`)
         break
-      case 'heal':
-        targets.filter((u) => u.hp > 0).forEach((u) => (u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * e.amount))))
-        zhParts.push(`${e.target === 'all' ? '全队' : ''}回血${Math.round(e.amount * 100)}%`)
-        opsParts.push(`Heal ${Math.round(e.amount * 100)}%`)
+      case 'heal': {
+        for (const i of idxs) {
+          const u = b.units[i]
+          if (!u || u.hp <= 0) continue
+          const before = u.hp
+          const healAmt = Math.round(u.maxHp * e.amount)
+          u.hp = Math.min(u.maxHp, u.hp + healAmt)
+          const actual = u.hp - before
+          affectedUnits.push({
+            index: i,
+            tagZh: actual > 0 ? `+${actual}` : '满血',
+            tagOps: actual > 0 ? `+${actual}` : 'FULL',
+            tone: 'heal'
+          })
+        }
+        const whoLbl = e.target === 'all' ? '全队' : `#${unitIndex + 1}${unitLabel(unit.id, unitIndex === 0).zh}`
+        zhParts.push(`${whoLbl}回血${Math.round(e.amount * 100)}%`)
+        opsParts.push(`${e.target === 'all' ? 'Squad' : `#${unitIndex + 1}`} Heal ${Math.round(e.amount * 100)}%`)
         break
+      }
       case 'revive': {
-        const dead = b.units.find((u) => u.hp <= 0)
-        if (dead) {
+        const deadIdx = b.units.findIndex((u) => u.hp <= 0)
+        if (deadIdx >= 0) {
+          const dead = b.units[deadIdx]
           dead.hp = Math.max(1, Math.round(dead.maxHp * e.amount))
-          zhParts.push('复活队友')
-          opsParts.push('Revived')
+          const dLbl = unitLabel(dead.id, deadIdx === 0)
+          affectedUnits.push({ index: deadIdx, tagZh: `复活 +${dead.hp}`, tagOps: `Revived +${dead.hp}`, tone: 'heal' })
+          zhParts.push(`复活 #${deadIdx + 1}${dLbl.zh}`)
+          opsParts.push(`Revived #${deadIdx + 1}`)
         }
         break
       }
       case 'charge':
-        targets.filter((u) => u.hp > 0).forEach((u) => (u.charge = Math.min(u.chargeMax, u.charge + e.amount)))
-        zhParts.push(`${e.target === 'all' ? '全队' : ''}必杀+${e.amount}%`)
-        opsParts.push(`Burst+${e.amount}%`)
+        for (const i of idxs) {
+          const u = b.units[i]
+          if (!u || u.hp <= 0) continue
+          u.charge = Math.min(u.chargeMax, u.charge + e.amount)
+          affectedUnits.push({ index: i, tagZh: `必杀+${e.amount}%`, tagOps: `Bst+${e.amount}%`, tone: 'buff' })
+        }
+        zhParts.push(`${e.target === 'all' ? '全队' : `#${unitIndex + 1}`}必杀+${e.amount}%`)
+        opsParts.push(`${e.target === 'all' ? 'Squad ' : `#${unitIndex + 1} `}Burst+${e.amount}%`)
         break
     }
+    void targets
   }
   if (totalDamage > 0) {
     zhParts.unshift(`造成 ${totalDamage} 伤害`)
     opsParts.unshift(`-${totalDamage} HP`)
   }
-  return { damage: totalDamage, zhParts, opsParts }
+  return { damage: totalDamage, zhParts, opsParts, affectedUnits }
 }
 
 export function castUnitSkill(
@@ -331,6 +381,7 @@ export function castUnitSkill(
     kind: 'skill',
     unitIndex,
     skillIndex,
+    ...(eff.affectedUnits.length ? { affectedUnits: eff.affectedUnits } : {}),
     zh: `#${unitIndex + 1} ${who.zh} [${skill.name}]${impactZh}`,
     ops: `#${unitIndex + 1} ${who.ops} [${skill.opsName}]${impactOps}`
   }
@@ -359,6 +410,7 @@ export function castBattleSummon(
   b.lastAction = {
     at: now,
     kind: 'summon',
+    ...(eff.affectedUnits.length ? { affectedUnits: eff.affectedUnits } : {}),
     zh: `召唤 [${s.name}]${impactZh}`,
     ops: `Summon [${s.opsName}]${impactOps}`
   }
@@ -376,17 +428,35 @@ export function useBattlePotion(
   const p = copy(player)
   const b = copy(battle)
   if (!available(b) || !b.boss || b.boss.noPotion > 0 || b.potionsLeft[kind] <= 0) throw error('Potion unavailable')
-  const targets = kind === 'green' ? [b.units[targetIndex ?? -1]] : b.units
+  const idxs = kind === 'green' ? [targetIndex ?? -1] : b.units.map((_, i) => i)
+  const targets = idxs.map((i) => b.units[i])
   if (targets.some((u) => !u) || !targets.some((u) => u.hp > 0 && u.hp < u.maxHp)) throw error('Invalid potion target')
-  targets.filter((u) => u.hp > 0).forEach((u) => (u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * (kind === 'green' ? 0.5 : 0.4)))))
+  const affectedUnits: V2UnitFxTag[] = []
+  let singleDescZh = ''
+  let singleDescOps = ''
+  for (const i of idxs) {
+    const u = b.units[i]
+    if (!u || u.hp <= 0) continue
+    const before = u.hp
+    u.hp = Math.min(u.maxHp, u.hp + Math.round(u.maxHp * (kind === 'green' ? 0.5 : 0.4)))
+    const actual = u.hp - before
+    affectedUnits.push({
+      index: i,
+      tagZh: actual > 0 ? `+${actual}` : '满血',
+      tagOps: actual > 0 ? `+${actual}` : 'FULL',
+      tone: 'heal'
+    })
+    if (kind === 'green') {
+      const who = unitLabel(u.id, i === 0)
+      singleDescZh = `#${i + 1}${who.zh} +${actual}`
+      singleDescOps = `#${i + 1} ${who.ops} +${actual}`
+    }
+  }
   b.potionsLeft[kind]--
-  pushBattleLog(
-    b,
-    now,
-    kind === 'green' ? '使用绿药治疗队友' : '使用蓝药治疗全队',
-    kind === 'green' ? 'Used green recovery' : 'Used blue recovery',
-    'good'
-  )
+  const zhMsg = kind === 'green' ? `绿药治疗 ${singleDescZh}` : '蓝药治疗全队 (+40%)'
+  const opsMsg = kind === 'green' ? `Green Rx -> ${singleDescOps}` : 'Blue Rx -> Squad (+40%)'
+  b.lastAction = { at: now, kind: 'potion', affectedUnits, zh: zhMsg, ops: opsMsg }
+  pushBattleLog(b, now, zhMsg, opsMsg, 'good')
   return { player: p, battle: b }
 }
 
@@ -452,6 +522,12 @@ export function executeBattleTurn(
   const bossMitigation = boss.buffs.includes('shield_buff') ? 0.85 : 1
   let bursts = 0
   let burstDamage = 0
+  const burstUnits: number[] = []
+  const burstNamesZh: string[] = []
+  const burstNamesOps: string[] = []
+  const burstBonusZhParts: string[] = []
+  const burstBonusOpsParts: string[] = []
+  const turnAffectedUnits: V2UnitFxTag[] = []
   const activePreset = r.presets[r.activePresetIndex]
   const mhInst = activePreset?.mainhandUid ? r.weapons.find((w) => w[0] === activePreset.mainhandUid) : null
   const mhDef = mhInst ? WEAPON_BY_ID[mhInst[1]] : null
@@ -469,6 +545,10 @@ export function executeBattleTurn(
       const count = u.chargeMax === 200 && u.charge >= 200 ? 2 : 1
       u.charge -= 100 * count
       bursts++
+      burstUnits.push(uIdx)
+      const who = unitLabel(u.id, uIdx === 0)
+      burstNamesZh.push(`#${uIdx + 1}${who.zh}${count === 2 ? '×2' : ''}`)
+      burstNamesOps.push(`#${uIdx + 1}${count === 2 ? 'x2' : ''}`)
       for (let i = 0; i < count; i++) {
         const resolved = resolveGridHit(grid, {
           baseDamage: (u.attack * 4 * ougiMult) / (1 - boss.defenseDown) * (boss.vulnerable > 0 ? 1.2 : 1) * bossMitigation,
@@ -489,7 +569,10 @@ export function executeBattleTurn(
             ? (mhDef ? getMainhandOugiBonus(mhDef.kind, mhDef.series).effects : [])
             : (allyKit ? allyKit.ougiBonus.effects : [])
           if (bonusEffects.length > 0) {
-            effects(b, r, uIdx, bonusEffects, rng, now)
+            const bEff = effects(b, r, uIdx, bonusEffects, rng, now)
+            burstBonusZhParts.push(...bEff.zhParts)
+            burstBonusOpsParts.push(...bEff.opsParts)
+            turnAffectedUnits.push(...bEff.affectedUnits)
           }
         }
       }
@@ -534,22 +617,34 @@ export function executeBattleTurn(
       }
     }
   }
+  let chainDamage = 0
   if (bursts >= 2) {
     const chainRaw = burstDamage * (bursts === 2 ? 0.25 : bursts === 3 ? 0.5 : 1)
     const d = applyBossHit(b, chainRaw, now)
+    chainDamage = d
     advance(b, 'damage', d)
     advance(b, 'burstChain', bursts)
-    pushBattleLog(b, now, `触发 ${bursts} 连锁必杀`, `Chain burst x${bursts}`, 'good')
+    pushBattleLog(b, now, `触发 ${bursts} 连锁必杀 (${burstNamesZh.join('+')})，连锁追加 ${d} 伤害`, `Chain burst x${bursts} (${burstNamesOps.join('+')}), +${d} chain dmg`, 'good')
+  } else if (bursts === 1) {
+    const bTxtZh = burstBonusZhParts.length ? ` · ${burstBonusZhParts.slice(0, 2).join('、')}` : ''
+    const bTxtOps = burstBonusOpsParts.length ? ` · ${burstBonusOpsParts.slice(0, 2).join(', ')}` : ''
+    pushBattleLog(b, now, `${burstNamesZh[0]} 释放必杀技${bTxtZh}`, `${burstNamesOps[0]} unleashed burst${bTxtOps}`, 'good')
   }
   boss.hp = Math.max(0, boss.hp)
   const turnDmg = Math.max(0, Math.round(bossHpBefore - boss.hp))
+  const bonusZh = burstBonusZhParts.length ? burstBonusZhParts.slice(0, 2).join('·') : ''
+  const bonusOps = burstBonusOpsParts.length ? burstBonusOpsParts.slice(0, 2).join(', ') : ''
   b.faCursor = { phase: 'skills', unitIndex: 0, skillIndex: 0 }
-  b.lastAction = {
-    at: now,
-    kind: 'attack',
-    zh: bursts >= 2 ? `全队进攻 (${bursts}连锁) → 造成 ${turnDmg} 伤害` : `全队进攻 → 造成 ${turnDmg} 伤害`,
-    ops: bursts >= 2 ? `Squad attack (chain x${bursts}) -> -${turnDmg} HP` : `Squad attack -> -${turnDmg} HP`
-  }
+  const actionZh = bursts >= 2
+    ? `${bursts}连锁必杀 (${burstNamesZh.join('+')}) → 总-${turnDmg} (连锁+${chainDamage})${bonusZh ? ` · ${bonusZh}` : ''}`
+    : bursts === 1
+      ? `必杀 ${burstNamesZh[0]} → 造成 ${turnDmg} 伤害${bonusZh ? ` · ${bonusZh}` : ''}`
+      : `全队进攻 → 造成 ${turnDmg} 伤害`
+  const actionOps = bursts >= 2
+    ? `Chain x${bursts} (${burstNamesOps.join('+')}) -> -${turnDmg} (+${chainDamage} chain)${bonusOps ? `, ${bonusOps}` : ''}`
+    : bursts === 1
+      ? `Burst ${burstNamesOps[0]} -> -${turnDmg}${bonusOps ? `, ${bonusOps}` : ''}`
+      : `Squad attack -> -${turnDmg} HP`
 
   let cancelled = false
   if (b.pendingOmen && b.pendingOmen.progress >= b.pendingOmen.cancelRule.target) {
@@ -562,6 +657,7 @@ export function executeBattleTurn(
 
   boss.noPotion = Math.max(0, boss.noPotion - 1)
   const bossAtkMult = boss.buffs.includes('atk_up') ? 1.25 : 1
+  let bossHit: { aoe: boolean; targets: number[]; omenZh?: string; omenOps?: string } | undefined
   if (boss.hp > 0) {
     if (b.pendingOmen) {
       const pending = b.pendingOmen
@@ -575,26 +671,33 @@ export function executeBattleTurn(
       }
       if (pending.kind === 'charge') boss.charge = 0
       const def = [raid.chargeOmen, ...raid.hpTriggers.map((x) => x.omen)].find((x) => x.id === pending.id)
+      bossHit = { aoe: Boolean(pending.aoe), targets, omenZh: def?.name, omenOps: def?.opsName }
       boss.noPotion = Math.max(boss.noPotion, def?.noPotion ?? 0)
       const buff = pending.kind === 'hp' ? 'shield_buff' : 'atk_up'
       if (!boss.buffs.includes(buff)) boss.buffs.push(buff)
+      const scopeZh = pending.aoe ? '[全体]' : `[单体 #${(targets[0] ?? 0) + 1}]`
+      const scopeOps = pending.aoe ? '[AOE]' : `[Single #${(targets[0] ?? 0) + 1}]`
       pushBattleLog(
         b,
         now,
-        `承受 ${raid.name} 重击，敌方获得${buff === 'atk_up' ? '攻击提升' : '护甲增益'}`,
-        `Took ${raid.opsName} spike, boss gained ${buff}`,
+        `${raid.name} ${scopeZh}${def?.name || '重击'}，敌方获得${buff === 'atk_up' ? '攻击提升' : '护甲增益'}`,
+        `${raid.opsName} ${scopeOps} ${def?.opsName || 'spike'}, boss gained ${buff}`,
         'bad'
       )
       b.pendingOmen = null
     } else {
       const alive = b.units.map((u, i) => (u.hp > 0 ? i : -1)).filter((i) => i >= 0)
       const taunt = b.units.findIndex((u) => u.hp > 0 && u.taunt > 0)
-      strike(
-        b,
-        taunt >= 0 ? taunt : alive[Math.floor(rng() * alive.length)],
-        boss.attack * bossAtkMult * (1 - boss.attackDown),
-        grid.lowHpDefense
-      )
+      const targetIdx = taunt >= 0 ? taunt : alive[Math.floor(rng() * alive.length)]
+      if (targetIdx !== undefined && targetIdx >= 0) {
+        bossHit = { aoe: false, targets: [targetIdx] }
+        strike(
+          b,
+          targetIdx,
+          boss.attack * bossAtkMult * (1 - boss.attackDown),
+          grid.lowHpDefense
+        )
+      }
       boss.charge = Math.min(boss.chargeMax, boss.charge + 1)
     }
     if (!cancelled) {
@@ -608,15 +711,33 @@ export function executeBattleTurn(
         pushBattleLog(
           b,
           now,
-          `预警触发：${trigger.omen.name}${trigger.omen.hitShield ? `（计数盾 ${trigger.omen.hitShield} 层）` : ''}`,
-          `Alert: ${trigger.omen.opsName}${trigger.omen.hitShield ? ` (shield ${trigger.omen.hitShield})` : ''}`,
+          `预警触发：${trigger.omen.aoe ? '[全体] ' : '[单体] '}${trigger.omen.name}${trigger.omen.hitShield ? `（计数盾 ${trigger.omen.hitShield} 层）` : ''}`,
+          `Alert: ${trigger.omen.aoe ? '[AOE] ' : '[1T] '}${trigger.omen.opsName}${trigger.omen.hitShield ? ` (shield ${trigger.omen.hitShield})` : ''}`,
           'warn'
         )
       } else if (boss.charge >= boss.chargeMax) {
         b.pendingOmen = omen(raid.chargeOmen, 'charge')
-        pushBattleLog(b, now, `预警触发：${raid.chargeOmen.name}`, `Alert: ${raid.chargeOmen.opsName}`, 'warn')
+        pushBattleLog(
+          b,
+          now,
+          `预警触发：${raid.chargeOmen.aoe ? '[全体] ' : '[单体] '}${raid.chargeOmen.name}`,
+          `Alert: ${raid.chargeOmen.aoe ? '[AOE] ' : '[1T] '}${raid.chargeOmen.opsName}`,
+          'warn'
+        )
       }
     }
+  }
+
+  b.lastAction = {
+    at: now,
+    kind: 'attack',
+    ...(burstUnits.length ? { burstUnits } : {}),
+    ...(chainDamage > 0 ? { chainDamage } : {}),
+    ...(bonusZh ? { burstBonusZh: bonusZh, burstBonusOps: bonusOps } : {}),
+    ...(turnAffectedUnits.length ? { affectedUnits: turnAffectedUnits } : {}),
+    ...(bossHit ? { bossHit } : {}),
+    zh: actionZh,
+    ops: actionOps
   }
 
   for (let uIdx = 0; uIdx < b.units.length; uIdx++) {
@@ -648,7 +769,7 @@ export function executeBattleTurn(
   if (boss.hp <= 0) {
     b.result = 'won'
     const spd = normalizeBattleSpeed(p.settings.battleSpeed)
-    b.respawnMs = Math.max(300, Math.round(1600 / spd))
+    b.respawnMs = Math.max(400, Math.round(2200 / spd))
     const isFirstClear = (b.raidClears[raid.id] ?? 0) === 0
     b.raidClears[raid.id] = (b.raidClears[raid.id] ?? 0) + 1
     const activePresetForXp = r.presets[r.activePresetIndex]
@@ -733,7 +854,7 @@ export function executeBattleTurn(
   } else if (b.units.every((u) => u.hp <= 0)) {
     b.result = 'lost'
     const spd = normalizeBattleSpeed(p.settings.battleSpeed)
-    b.respawnMs = Math.max(300, Math.round(1600 / spd))
+    b.respawnMs = Math.max(400, Math.round(2200 / spd))
     pushBattleLog(b, now, `队伍战败，正在重整`, `Party wiped, regrouping`, 'bad')
   }
   return { player: p, roster: r, battle: b }
@@ -819,8 +940,8 @@ export function stepBattleTick(
   let steps = 0
   const battleSpeed = normalizeBattleSpeed(p.settings.battleSpeed)
   const speedScale = (1 + Math.max(0, auraSpeedBonus)) * battleSpeed
-  const skillStepMs = Math.max(120, Math.round(900 / speedScale))
-  const attackStepMs = Math.max(280, Math.round(1600 / speedScale))
+  const skillStepMs = Math.max(160, Math.round(1200 / speedScale))
+  const attackStepMs = Math.max(360, Math.round(2400 / speedScale))
   while (time > 0 && steps++ < 10000) {
     if (b.result) {
       const used = Math.min(time, b.respawnMs)

@@ -501,21 +501,89 @@ button.unit-head-btn:hover strong {
   border-color: var(--primary);
 }
 
+.unit-card.unit-guarding {
+  border-color: var(--skill-blue);
+  box-shadow: inset 0 0 0 1px var(--skill-blue);
+}
+
+.guard-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--skill-blue);
+  background: var(--info-bg);
+  border: 1px solid var(--skill-blue);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bar-hp-stack {
+  display: flex;
+  align-items: stretch;
+}
+
+.bar-shield {
+  background: #38bdf8;
+  border-left: 1px solid var(--surface);
+}
+
+.shield-num {
+  color: #0284c7;
+  font-weight: 700;
+}
+
+html.dark .shield-num {
+  color: #7dd3fc;
+}
+
+.bar-charge.charge-ready {
+  background: #d97706;
+  box-shadow: 0 0 4px rgba(217, 119, 6, 0.55);
+}
+
+.meter-val.charge-ready {
+  color: var(--warn);
+  font-weight: 700;
+}
+
+.unit-status-line.fx-text-burst {
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.unit-status-line.status-has-debuff {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 .unit-card.fx-cast-red { animation: unitCastRed 340ms ease-out; }
 .unit-card.fx-cast-yellow { animation: unitCastYellow 340ms ease-out; }
 .unit-card.fx-cast-blue { animation: unitCastBlue 340ms ease-out; }
 .unit-card.fx-cast-green { animation: unitCastGreen 340ms ease-out; }
+.unit-card.fx-unit-burst { animation: unitBurst 420ms ease-out; }
 .unit-card.fx-lunge { animation: unitLunge 260ms ease-out; }
 .unit-card.fx-buffed { animation: unitBuffed 320ms ease-out; }
 .unit-card.fx-unit-hit { animation: unitHit 280ms ease-out; }
+.unit-card.fx-unit-aoe { animation: unitAoeHit 340ms ease-out; }
 .unit-card.fx-unit-heal { animation: unitBuffed 320ms ease-out; }
 
 .boss-card.fx-boss-hit {
   animation: bossHit 260ms ease-out;
 }
 
+.boss-card.fx-boss-burst {
+  animation: bossBurstHit 360ms ease-out;
+}
+
 .boss-card.fx-boss-atk {
   animation: bossAtk 280ms ease-out;
+}
+
+.boss-card.fx-boss-aoe {
+  animation: bossAoeAtk 340ms ease-out;
 }
 
 .fx-float-tag {
@@ -536,8 +604,44 @@ button.unit-head-btn:hover strong {
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
 }
 
+.unit-buff-bar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.buff-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  height: 15px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.buff-pill.bp-guard { color: var(--skill-blue); border-color: var(--skill-blue); background: var(--info-bg); }
+.buff-pill.bp-shield { color: #0284c7; border-color: #38bdf8; background: rgba(56, 189, 248, 0.12); }
+.buff-pill.bp-taunt { color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.buff-pill.bp-endure { color: var(--skill-yellow); border-color: var(--skill-yellow); background: var(--warn-bg); }
+.buff-pill.bp-evade { color: var(--good); border-color: var(--good); background: var(--good-bg); }
+.buff-pill.bp-regen { color: var(--good); border-color: var(--good); background: var(--good-bg); }
+.buff-pill.bp-debuff { color: var(--danger); border-color: var(--danger); background: var(--bad-bg); }
+
+html.dark .buff-pill.bp-shield {
+  color: #7dd3fc;
+}
+
 .fx-float-tag.show {
-  animation: floatTag 820ms ease-out forwards;
+  animation: floatTag 1450ms ease-out forwards;
 }
 
 .fx-float-tag.tag-dmg {
@@ -726,9 +830,28 @@ button.unit-head-btn:hover strong {
   100% { transform: scale(1); filter: brightness(1); }
 }
 
+@keyframes bossBurstHit {
+  0% { transform: translateX(0); border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn); }
+  25% { transform: translateX(-4px); border-color: var(--skill-red); }
+  55% { transform: translateX(3px); border-color: var(--warn); }
+  100% { transform: translateX(0); }
+}
+
 @keyframes bossAtk {
   0% { transform: translateY(0); }
   35% { transform: translateY(3px); border-color: var(--warn); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes bossAoeAtk {
+  0% { transform: translateY(0); }
+  35% { transform: translateY(3px); border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes unitBurst {
+  0% { transform: translateY(0); box-shadow: 0 0 0 2px var(--warn); border-color: var(--warn); }
+  35% { transform: translateY(-3px); box-shadow: 0 0 0 2px var(--warn); }
   100% { transform: translateY(0); }
 }
 
@@ -739,26 +862,56 @@ button.unit-head-btn:hover strong {
   100% { transform: translateX(0); }
 }
 
+@keyframes unitAoeHit {
+  0% { transform: translateY(0); border-color: var(--danger); box-shadow: 0 0 0 2px var(--danger); }
+  30% { transform: translateY(2px); border-color: var(--danger); }
+  100% { transform: translateY(0); }
+}
+
 @keyframes floatTag {
   0% { opacity: 0; transform: translateY(5px) scale(0.95); }
-  16% { opacity: 1; transform: translateY(0) scale(1); }
-  75% { opacity: 1; transform: translateY(-4px) scale(1); }
-  100% { opacity: 0; transform: translateY(-9px) scale(0.98); }
+  12% { opacity: 1; transform: translateY(0) scale(1); }
+  78% { opacity: 1; transform: translateY(-4px) scale(1); }
+  100% { opacity: 0; transform: translateY(-10px) scale(0.98); }
+}
+
+body.ops-mode .buff-pill {
+  color: var(--muted) !important;
+  border-color: var(--border) !important;
+  background: var(--surface) !important;
 }
 
 body.ops-mode .fx-float-tag {
   display: none !important;
 }
 
+body.ops-mode .bar-shield {
+  background: var(--muted);
+}
+
+body.ops-mode .shield-num,
+body.ops-mode .guard-pill,
+body.ops-mode .meter-val.charge-ready,
+body.ops-mode .unit-status-line.fx-text-burst,
+body.ops-mode .unit-status-line.status-has-debuff {
+  color: var(--muted) !important;
+  border-color: var(--border) !important;
+  background: var(--surface-2) !important;
+}
+
 body.ops-mode .boss-card.fx-boss-hit,
+body.ops-mode .boss-card.fx-boss-burst,
 body.ops-mode .boss-card.fx-boss-atk,
+body.ops-mode .boss-card.fx-boss-aoe,
 body.ops-mode .unit-card.fx-cast-red,
 body.ops-mode .unit-card.fx-cast-yellow,
 body.ops-mode .unit-card.fx-cast-blue,
 body.ops-mode .unit-card.fx-cast-green,
+body.ops-mode .unit-card.fx-unit-burst,
 body.ops-mode .unit-card.fx-lunge,
 body.ops-mode .unit-card.fx-buffed,
 body.ops-mode .unit-card.fx-unit-hit,
+body.ops-mode .unit-card.fx-unit-aoe,
 body.ops-mode .unit-card.fx-unit-heal,
 body.ops-mode .skill-chip.fx-fire,
 body.ops-mode .boss-fx-line.fx-pop {
