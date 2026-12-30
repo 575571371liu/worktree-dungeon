@@ -55,6 +55,10 @@ let gridPickerRarity = 'all'
 let gridPickerSeries = 'all'
 let vaultCodexSection = null
 let inspectUnitKey = null
+let inspectSkillIdx = 0
+let battleInspectUnit = null
+let battleInspectSkill = 0
+let lastAnimatedActionAt = 0
 
 let pointerDownInBody = false
 let selectFocused = false
@@ -371,9 +375,24 @@ function renderBattleTab() {
         }
   const statusSlotHtml = `<div class="${statusSlotMeta.cls}" data-live="boss-status">${esc(statusSlotMeta.text)}</div>`
 
+  const la = b.lastAction
+  const bossImpactText = (() => {
+    if (!la) return t('等待首轮交锋…', 'Waiting for first strike…')
+    return ops ? la.ops : la.zh
+  })()
+  const bossFxTone = !la
+    ? ''
+    : la.kind === 'attack'
+      ? (la.zh.includes('连锁') ? 'fx-burst' : 'fx-dmg')
+      : la.zh.includes('伤害')
+        ? 'fx-dmg'
+        : (la.zh.includes('破甲') || la.zh.includes('降攻') || la.zh.includes('充能') || la.zh.includes('驱散'))
+          ? 'fx-debuff'
+          : ''
+
   const bossCard = boss
     ? `
-      <div class="card">
+      <div class="card boss-card" data-live="boss-card">
         <div class="boss-head">
           ${spriteHtml(`assets/bosses/${b.activeRaidId}.png`, 'sprite-boss')}
           <div style="min-width:0;flex:1">
@@ -386,6 +405,7 @@ function renderBattleTab() {
               <div class="pips nowrap" data-live="boss-pips">${t('充能', 'Charge')}: ${renderPips(boss.charge, boss.chargeMax)}</div>
               <div class="muted ellipsis" data-live="boss-buffs">${bossBuffs.length ? esc(bossBuffs.join(' · ')) : t('无状态', 'No effects')}</div>
             </div>
+            <div class="boss-fx-line ${bossFxTone}" data-live="boss-fx">${esc(bossImpactText)}</div>
           </div>
         </div>
         ${statusSlotHtml}
@@ -446,6 +466,7 @@ function renderBattleTab() {
     const skills = def?.skills || []
     const canManual = !b.faEnabled && boss && !b.result && u.hp > 0
     const isActingUnit = b.lastAction?.kind === 'skill' && b.lastAction.unitIndex === idx
+    const isDrawerOpen = battleInspectUnit === idx
     const skillChipsHtml = skills.map((sk, sIdx) => {
       const cd = u.skillCds?.[sIdx] || 0
       const skName = labelOf(sk, ops, sk.id)
@@ -453,11 +474,12 @@ function renderBattleTab() {
       const cdBadge = cd > 0 ? `${cd}` : ''
       const effTxt = formatSkillEffects(sk.effects, ops)
       const castingCls = isActingUnit && b.lastAction.skillIndex === sIdx ? 'skill-casting' : ''
+      const inspCls = isDrawerOpen && battleInspectSkill === sIdx ? 'is-inspected' : ''
       const title = `${skName} (CD ${sk.cd}${t('回合', 'T')}${cd > 0 ? ` · ${t('剩', 'CD')} ${cd}` : ` · ${t('就绪', 'Ready')}`})：${effTxt}`
-      if (canManual) {
-        return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'} ${castingCls}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" ${cd > 0 ? 'disabled' : ''} title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
+      if (canManual && cd === 0) {
+        return `<button class="skill-chip skill-${sk.color} is-ready ${castingCls} ${inspCls}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
       }
-      return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'} ${castingCls}" data-act="inspect-battle-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
+      return `<button class="skill-chip skill-${sk.color} ${cd > 0 ? 'on-cd' : 'is-ready'} ${castingCls} ${inspCls}" data-act="inspect-battle-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="u-sk-${idx}-${sIdx}" title="${esc(title)}"><span class="skill-chip-txt">${esc(shortName)}</span><span class="skill-chip-cd mono" data-live="u-skcd-${idx}-${sIdx}">${cdBadge}</span></button>`
     }).join('')
 
     const guardBtnHtml = canManual
@@ -472,18 +494,23 @@ function renderBattleTab() {
       u.evade > 0 ? `${t('闪避', 'EVD')}${u.evade}` : '',
       ...(u.debuffs || []).map((db) => buffLabel(db, ops))
     ].filter(Boolean)
-    const statusText = tags.length ? tags.join(' · ') : t('无状态', 'Normal')
+    const castSk = isActingUnit ? skills[b.lastAction.skillIndex] : null
+    const castLine = isActingUnit && b.lastAction
+      ? (ops ? b.lastAction.ops : b.lastAction.zh).replace(/^#\d+\s+\S+\s+/, '▶ ')
+      : ''
+    const statusText = castLine || (tags.length ? tags.join(' · ') : t('无状态', 'Normal'))
+    const statusFxCls = castLine && castSk ? `fx-text fx-text-${castSk.color}` : ''
     const chargeText = u.chargeMax > 100 ? `${u.charge}/${u.chargeMax}` : `${u.charge}%`
 
     return `
-      <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''} ${isActingUnit ? 'unit-acting' : ''}" data-live="u-card-${idx}">
+      <div class="unit-card el-${esc(u.element)} ${u.hp <= 0 ? 'unit-dead' : ''} ${isActingUnit ? 'unit-acting' : ''} ${isDrawerOpen ? 'unit-selected' : ''}" data-live="u-card-${idx}">
         <div class="unit-card-head">
-          <div class="ellipsis unit-name-wrap">
+          <button class="unit-head-btn" data-act="toggle-battle-unit" data-unit="${idx}" title="${t('查看与操作角色技能', 'Inspect / cast unit skills')}">
             <span class="unit-ord mono">#${idx + 1}</span>
             ${spriteHtml(`assets/${idx === 0 ? 'classes' : 'allies'}/${u.id}.png`, 'sprite-unit')}
             <strong class="ellipsis">${esc(unitDisplayName(u, idx))}</strong>
             <span class="unit-el">${esc(elementLabel(u.element))}</span>
-          </div>
+          </button>
           ${guardBtnHtml}
         </div>
         <div class="skill-chip-row">${skillChipsHtml}</div>
@@ -497,9 +524,63 @@ function renderBattleTab() {
           <div class="bar grow"><div class="bar-fill bar-charge" data-live="u-chg-bar-${idx}" style="width:${chgRatio}%"></div></div>
           <span class="meter-val mono" data-live="u-chg-txt-${idx}">${chargeText}</span>
         </div>
-        <div class="unit-status-line muted" data-live="u-status-${idx}" title="${esc(statusText)}">${esc(statusText)}</div>
+        <div class="unit-status-line muted ${statusFxCls}" data-live="u-status-${idx}" title="${esc(statusText)}">${esc(statusText)}</div>
       </div>`
   }).join('')
+
+  const battleDrawerHtml = (() => {
+    if (battleInspectUnit === null || !b.units?.[battleInspectUnit]) return ''
+    const idx = battleInspectUnit
+    const u = b.units[idx]
+    const def = idx === 0 ? byId(catalog?.classes, u.id) : byId(catalog?.allies, u.id)
+    const skills = def?.skills || []
+    const canAct = Boolean(boss && !b.result && u.hp > 0)
+    const rows = skills.map((sk, sIdx) => {
+      const cd = u.skillCds?.[sIdx] || 0
+      const skName = labelOf(sk, ops, sk.id)
+      const effTxt = formatSkillEffects(sk.effects, ops)
+      const ready = canAct && cd === 0
+      return `
+        <div class="bsk-row skill-${esc(sk.color)} ${battleInspectSkill === sIdx ? 'active' : ''}">
+          <div class="bsk-info">
+            <div class="bsk-head">
+              <span class="skill-dot skill-${esc(sk.color)}"></span>
+              <strong>${esc(skName)}</strong>
+              <span class="muted mono" data-live="bsk-cd-${sIdx}">${cd > 0 ? `${t('冷却中', 'CD')} ${cd}${t('回', 'T')}` : `${t('就绪', 'Ready')} (CD ${sk.cd}${t('回', 'T')})`}</span>
+            </div>
+            <div class="bsk-eff">${esc(effTxt)}</div>
+          </div>
+          <button class="btn btn-xs ${ready ? 'btn-primary' : ''}" data-act="cast-skill" data-unit="${idx}" data-skill="${sIdx}" data-live="bsk-btn-${sIdx}" ${ready ? '' : 'disabled'}>${cd > 0 ? `CD ${cd}` : t('施放', 'Cast')}</button>
+        </div>`
+    }).join('')
+    const extraLines = []
+    if (idx === 0) {
+      const mhW = pre?.mainhandUid ? (r.weapons || []).find((w) => w[0] === pre.mainhandUid) : null
+      const mhDef = mhW ? byId(catalog?.weapons, mhW[1]) : null
+      const mhInfo = mhDef && catalog?.mainhandOugi?.[mhDef.kind]
+        ? (['ultimate', 'primal', 'ancient_dragon', 'mastery_relic'].includes(mhDef.series)
+            ? catalog.mainhandOugi[mhDef.kind].upgraded
+            : catalog.mainhandOugi[mhDef.kind].base)
+        : null
+      if (mhInfo) extraLines.push(`${t('主手', 'Main')} · ${ops ? mhInfo.ops : mhInfo.zh}`)
+    } else if (def?.kit) {
+      extraLines.push(`${t('被动1', 'P1')}: ${ops ? def.kit.passives[0].ops : def.kit.passives[0].zh}`)
+      extraLines.push(`${t('被动2', 'P2')}: ${ops ? def.kit.passives[1].ops : def.kit.passives[1].zh}`)
+      extraLines.push(ops ? def.kit.ougiBonus.ops : def.kit.ougiBonus.zh)
+    }
+    return `
+      <div class="battle-skill-drawer">
+        <div class="row-between">
+          <strong>#${idx + 1} ${esc(unitDisplayName(u, idx))} [${esc(elementLabel(u.element))}]</strong>
+          <div class="row" style="gap:4px">
+            <span class="muted mono" data-live="bsk-stat">${fmtNum(u.hp)}/${fmtNum(u.maxHp)} · ${t('必杀', 'Bst')} ${u.charge}%</span>
+            <button class="btn btn-xs" data-act="close-battle-drawer">${t('收起', 'Close')}</button>
+          </div>
+        </div>
+        ${rows}
+        ${extraLines.map((ln) => `<div class="passive-row">${esc(ln)}</div>`).join('')}
+      </div>`
+  })()
 
   const summonSlots = pre ? [...(pre.mainSummonIds || []), ...(pre.subSummonIds || [])] : Array(6).fill(null)
   const manualSummonHtml = !b.faEnabled && boss && !b.result
@@ -526,23 +607,6 @@ function renderBattleTab() {
     ? logs.map((entry) => `<div class="log-item log-${entry.tone || 'info'}">${esc(ops ? entry.ops : entry.zh)}</div>`).join('')
     : `<div class="muted">${t('暂无战斗记录。', 'No battle logs yet.')}</div>`
 
-  const actionTimelineCard = boss && (b.units || []).length
-    ? (() => {
-        const la = b.lastAction
-        const activeStep = la?.kind === 'skill' ? `u${la.unitIndex}` : la?.kind === 'attack' ? 'atk' : la?.kind === 'summon' ? 'atk' : ''
-        const steps = [
-          ...(b.units || []).map((u, idx) => `<span class="tl-step ${activeStep === `u${idx}` ? 'active' : ''}" data-live="tl-u${idx}">#${idx + 1} ${esc(unitDisplayName(u, idx).slice(0, 3))}</span>`),
-          `<span class="tl-step ${activeStep === 'atk' ? 'active' : ''}" data-live="tl-atk">${t('进攻', 'Atk')}</span>`
-        ].join('<span class="tl-arrow">›</span>')
-        const actionTxt = la ? (ops ? la.ops : la.zh) : t('等待首轮行动…', 'Waiting for action…')
-        return `
-          <div class="card timeline-card">
-            <div class="tl-steps">${steps}</div>
-            <div class="tl-readout ellipsis" data-live="tl-readout">▶ ${esc(actionTxt)}</div>
-          </div>`
-      })()
-    : ''
-
   return `
     <div class="card">
       <div class="row">
@@ -554,9 +618,8 @@ function renderBattleTab() {
       <div class="muted" style="margin-top:4px">${t('下一阶段', 'Next stage')}: ${esc(nextHint)}</div>
     </div>
     ${bossCard}
-    ${actionTimelineCard}
     ${controlBar}
-    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}</span><span class="muted">${b.faEnabled ? t('技能自动循环', 'Auto skill cycle') : t('点击技能手操', 'Click skills to cast')}</span></div><div class="squad-grid-2x2">${unitCards}</div></div>` : ''}
+    ${b.units?.length ? `<div class="card"><div class="card-title"><span>${t('4人小队', 'Squad (4)')}</span><span class="muted">${b.faEnabled ? t('点角色或技能查看 / 手动插队施放', 'Click unit/skill to inspect or cast') : t('点就绪技能直放 · 点角色看详情', 'Click ready skill to cast')}</span></div><div class="squad-grid-2x2">${unitCards}</div>${battleDrawerHtml}</div>` : ''}
     ${manualSummonHtml}
     ${turnBtn}
     ${consumablesCard}
@@ -624,16 +687,20 @@ function renderGridTab() {
     const skills = def?.skills || []
     if (!skills.length) return ''
     const isOpen = inspectUnitKey === unitKey
-    const chips = skills.map((sk) => {
+    const chips = skills.map((sk, idx) => {
       const skName = labelOf(sk, ops, sk.id)
       const effTxt = formatSkillEffects(sk.effects, ops)
-      return `<button class="skill-chip skill-${esc(sk.color)}" data-act="toggle-inspect-unit" data-key="${unitKey}" title="${esc(`${skName} (CD ${sk.cd}T)：${effTxt}`)}"><span class="skill-chip-txt">${esc(skName)}</span></button>`
+      const selectedCls = isOpen && inspectSkillIdx === idx ? 'is-inspected' : ''
+      return `<button class="skill-chip skill-${esc(sk.color)} ${selectedCls}" data-act="toggle-inspect-unit" data-key="${unitKey}" data-skill="${idx}" title="${esc(`${skName} (CD ${sk.cd}T)：${effTxt}`)}"><span class="skill-chip-txt">${esc(skName)}</span></button>`
     }).join('')
     const detailRows = isOpen
       ? `<div class="skill-detail-box">
-          ${def?.chargeMax === 200 ? `<div class="skill-detail-tag">${t('特性：200% 双发必杀槽', 'Trait: 200% Double Burst Gauge')}</div>` : ''}
+          <div class="row-between">
+            ${def?.chargeMax === 200 ? `<span class="skill-detail-tag">${t('特性：200% 双发必杀槽', 'Trait: 200% Double Burst Gauge')}</span>` : `<span class="muted">${t('技能与被动详情', 'Skills & Passives')}</span>`}
+            <button class="btn btn-xs" data-act="close-inspect-unit">${t('收起', 'Close')}</button>
+          </div>
           ${skills.map((sk, i) => `
-            <div class="skill-detail-row">
+            <div class="skill-detail-row ${inspectSkillIdx === i ? 'active' : ''}">
               <span class="skill-dot skill-${esc(sk.color)}"></span>
               <strong>[${i + 1}] ${esc(labelOf(sk, ops, sk.id))}</strong>
               <span class="muted mono">CD ${sk.cd}${t('回', 'T')}</span>
@@ -1475,6 +1542,8 @@ function battleStructKey() {
     ops ? 1 : 0,
     p.unlockedStage,
     selectedRaidId,
+    battleInspectUnit === null ? -1 : battleInspectUnit,
+    battleInspectSkill,
     b.tribulationLayer || 0,
     b.tribulationBestLayer || 0,
     (b.units || []).map((u) => `${u.id}:${u.guard ? 1 : 0}`).join(','),
@@ -1535,23 +1604,64 @@ function patchBattleLive() {
 
   const units = b.units || []
   const la = b.lastAction
-  const activeStep = la?.kind === 'skill' ? `u${la.unitIndex}` : la?.kind === 'attack' || la?.kind === 'summon' ? 'atk' : ''
-  const tlReadout = slotBody.querySelector('[data-live="tl-readout"]')
-  if (tlReadout) tlReadout.textContent = `▶ ${la ? (ops ? la.ops : la.zh) : t('等待首轮行动…', 'Waiting for action…')}`
-  const tlAtk = slotBody.querySelector('[data-live="tl-atk"]')
-  if (tlAtk) tlAtk.classList.toggle('active', activeStep === 'atk')
+  const isNewAction = Boolean(la && la.at && la.at !== lastAnimatedActionAt)
+  if (isNewAction) lastAnimatedActionAt = la.at
+
+  const triggerAnim = (el, cls) => {
+    if (!el || ops) return
+    el.classList.remove(cls)
+    void el.offsetWidth
+    el.classList.add(cls)
+  }
+
+  const bossFxEl = slotBody.querySelector('[data-live="boss-fx"]')
+  if (bossFxEl) {
+    const fxTxt = la ? (ops ? la.ops : la.zh) : t('等待首轮交锋…', 'Waiting for first strike…')
+    const fxTone = !la
+      ? ''
+      : la.kind === 'attack'
+        ? (la.zh.includes('连锁') ? 'fx-burst' : 'fx-dmg')
+        : la.zh.includes('伤害')
+          ? 'fx-dmg'
+          : (la.zh.includes('破甲') || la.zh.includes('降攻') || la.zh.includes('充能') || la.zh.includes('驱散'))
+            ? 'fx-debuff'
+            : ''
+    bossFxEl.textContent = fxTxt
+    bossFxEl.className = `boss-fx-line ${fxTone}`
+    if (isNewAction && fxTone) triggerAnim(bossFxEl, 'fx-pop')
+  }
+
+  const bossCardEl = slotBody.querySelector('[data-live="boss-card"]')
+  if (isNewAction && bossCardEl && la && (la.kind === 'attack' || la.kind === 'summon' || la.zh.includes('伤害') || la.zh.includes('破甲') || la.zh.includes('降攻') || la.zh.includes('驱散'))) {
+    triggerAnim(bossCardEl, 'fx-boss-hit')
+  }
+
+  const isSquadBuffSkill = Boolean(
+    isNewAction && la?.kind === 'skill' && (la.zh.includes('全队') || la.zh.includes('复活'))
+  )
 
   for (let idx = 0; idx < units.length; idx++) {
     const u = units[idx]
     const isActing = la?.kind === 'skill' && la.unitIndex === idx
-    const tlStep = slotBody.querySelector(`[data-live="tl-u${idx}"]`)
-    if (tlStep) tlStep.classList.toggle('active', activeStep === `u${idx}`)
+    const def = idx === 0 ? byId(catalog?.classes, u.id) : byId(catalog?.allies, u.id)
+    const skills = def?.skills || []
     const hpRatio = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)))
     const chgRatio = Math.max(0, Math.min(100, Math.round((u.charge / Math.max(1, u.chargeMax)) * 100)))
     const cardEl = slotBody.querySelector(`[data-live="u-card-${idx}"]`)
     if (cardEl) {
       cardEl.classList.toggle('unit-dead', u.hp <= 0)
       cardEl.classList.toggle('unit-acting', isActing)
+      if (isNewAction && isActing) {
+        const castSk = skills[la.skillIndex]
+        const colorCls = castSk ? `fx-cast-${castSk.color}` : 'fx-cast-yellow'
+        cardEl.classList.remove('fx-cast-red', 'fx-cast-yellow', 'fx-cast-blue', 'fx-cast-green', 'fx-lunge', 'fx-buffed')
+        triggerAnim(cardEl, colorCls)
+      } else if (isNewAction && la?.kind === 'attack' && u.hp > 0 && !u.guard) {
+        cardEl.classList.remove('fx-cast-red', 'fx-cast-yellow', 'fx-cast-blue', 'fx-cast-green', 'fx-buffed')
+        triggerAnim(cardEl, 'fx-lunge')
+      } else if (isSquadBuffSkill && !isActing && u.hp > 0) {
+        triggerAnim(cardEl, 'fx-buffed')
+      }
     }
     const hpPctEl = slotBody.querySelector(`[data-live="u-hp-pct-${idx}"]`)
     if (hpPctEl) hpPctEl.textContent = `${hpRatio}%`
@@ -1573,9 +1683,14 @@ function patchBattleLive() {
     ].filter(Boolean)
     const uStatus = slotBody.querySelector(`[data-live="u-status-${idx}"]`)
     if (uStatus) {
-      const txt = tags.length ? tags.join(' · ') : t('无状态', 'Normal')
+      const castSk = isActing ? skills[la.skillIndex] : null
+      const castLine = isActing && la
+        ? (ops ? la.ops : la.zh).replace(/^#\d+\s+\S+\s+/, '▶ ')
+        : ''
+      const txt = castLine || (tags.length ? tags.join(' · ') : t('无状态', 'Normal'))
       uStatus.textContent = txt
       uStatus.title = txt
+      uStatus.className = `unit-status-line muted${castLine && castSk ? ` fx-text fx-text-${castSk.color}` : ''}`
     }
     for (let sIdx = 0; sIdx < 3; sIdx++) {
       const cd = u.skillCds?.[sIdx] || 0
@@ -1584,13 +1699,37 @@ function patchBattleLive() {
       if (chipEl) {
         chipEl.classList.toggle('on-cd', cd > 0)
         chipEl.classList.toggle('is-ready', cd === 0)
-        chipEl.classList.toggle('skill-casting', isActing && la?.skillIndex === sIdx)
-        if (chipEl.dataset.act === 'cast-skill') chipEl.disabled = cd > 0 || Boolean(b.result) || u.hp <= 0
+        const firing = isActing && la?.skillIndex === sIdx
+        chipEl.classList.toggle('skill-casting', firing)
+        if (isNewAction && firing) triggerAnim(chipEl, 'fx-fire')
+        if (!b.faEnabled) {
+          chipEl.dataset.act = cd === 0 && !b.result && u.hp > 0 ? 'cast-skill' : 'inspect-battle-skill'
+        }
       }
       if (cdEl) cdEl.textContent = cd > 0 ? `${cd}` : ''
     }
     const gUnitBtn = slotBody.querySelector(`[data-live="cons-green-u-${idx}"]`)
     if (gUnitBtn) gUnitBtn.disabled = Boolean(b.result) || b.potionsLeft.green <= 0 || boss.noPotion > 0 || u.hp <= 0 || u.hp >= u.maxHp
+  }
+
+  if (battleInspectUnit !== null && units[battleInspectUnit]) {
+    const du = units[battleInspectUnit]
+    const dDef = battleInspectUnit === 0 ? byId(catalog?.classes, du.id) : byId(catalog?.allies, du.id)
+    const dStat = slotBody.querySelector('[data-live="bsk-stat"]')
+    if (dStat) dStat.textContent = `${fmtNum(du.hp)}/${fmtNum(du.maxHp)} · ${t('必杀', 'Bst')} ${du.charge}%`
+    const canAct = Boolean(!b.result && du.hp > 0)
+    ;(dDef?.skills || []).forEach((sk, sIdx) => {
+      const cd = du.skillCds?.[sIdx] || 0
+      const cdEl = slotBody.querySelector(`[data-live="bsk-cd-${sIdx}"]`)
+      const btnEl = slotBody.querySelector(`[data-live="bsk-btn-${sIdx}"]`)
+      if (cdEl) cdEl.textContent = cd > 0 ? `${t('冷却中', 'CD')} ${cd}${t('回', 'T')}` : `${t('就绪', 'Ready')} (CD ${sk.cd}${t('回', 'T')})`
+      if (btnEl) {
+        const ready = canAct && cd === 0
+        btnEl.disabled = !ready
+        btnEl.classList.toggle('btn-primary', ready)
+        btnEl.textContent = cd > 0 ? `CD ${cd}` : t('施放', 'Cast')
+      }
+    })
   }
 
   const consStock = slotBody.querySelector('[data-live="cons-stock"]')
@@ -1775,6 +1914,7 @@ document.addEventListener('click', async (ev) => {
       await dispatch({ type: 'raid.start', raidId: selectedRaidId })
       break
     case 'raid-stop':
+      battleInspectUnit = null
       await dispatch({ type: 'raid.stop' })
       break
     case 'layer-dec': {
@@ -1809,27 +1949,54 @@ document.addEventListener('click', async (ev) => {
       break
     case 'cast-skill':
       await dispatch({ type: 'battle.skill', unitIndex: Number(btn.dataset.unit), skillIndex: Number(btn.dataset.skill) })
+      patchBattleLive()
+      break
+    case 'toggle-battle-unit': {
+      const uIdx = Number(btn.dataset.unit)
+      if (battleInspectUnit === uIdx) {
+        battleInspectUnit = null
+      } else {
+        battleInspectUnit = uIdx
+        battleInspectSkill = 0
+      }
+      render(true)
+      break
+    }
+    case 'close-battle-drawer':
+      battleInspectUnit = null
+      render(true)
       break
     case 'inspect-battle-skill': {
       const uIdx = Number(btn.dataset.unit)
       const sIdx = Number(btn.dataset.skill)
-      const u = state.battle?.units?.[uIdx]
-      const def = u ? (uIdx === 0 ? byId(catalog?.classes, u.id) : byId(catalog?.allies, u.id)) : null
-      const sk = def?.skills?.[sIdx]
-      if (u && sk) {
-        const who = unitDisplayName(u, uIdx)
-        const skName = labelOf(sk, opsMode(), sk.id)
-        const effTxt = formatSkillEffects(sk.effects, opsMode())
-        showToast(`${who} · ${skName} (CD ${sk.cd}${t('回', 'T')})：${effTxt}`, 'info')
+      if (battleInspectUnit === uIdx && battleInspectSkill === sIdx) {
+        battleInspectUnit = null
+      } else {
+        battleInspectUnit = uIdx
+        battleInspectSkill = sIdx
       }
+      render(true)
       break
     }
-    case 'toggle-inspect-unit':
-      inspectUnitKey = inspectUnitKey === btn.dataset.key ? null : btn.dataset.key
+    case 'toggle-inspect-unit': {
+      const key = btn.dataset.key
+      const sIdx = Number(btn.dataset.skill || 0)
+      if (inspectUnitKey === key && inspectSkillIdx === sIdx) {
+        inspectUnitKey = null
+      } else {
+        inspectUnitKey = key
+        inspectSkillIdx = sIdx
+      }
+      render(true)
+      break
+    }
+    case 'close-inspect-unit':
+      inspectUnitKey = null
       render(true)
       break
     case 'cast-summon':
       await dispatch({ type: 'battle.summon', slotIndex: Number(btn.dataset.slot) })
+      patchBattleLive()
       break
     case 'potion-green': {
       const targetIndex = lowestAliveAllyIndex(state.battle.units)
@@ -1844,6 +2011,7 @@ document.addEventListener('click', async (ev) => {
       break
     case 'next-turn':
       await dispatch({ type: 'battle.turn' })
+      patchBattleLive()
       break
     case 'preset-select':
       activeGridSlot = null

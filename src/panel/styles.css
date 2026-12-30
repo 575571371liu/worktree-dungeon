@@ -330,16 +330,17 @@ body.ops-mode .unit-card {
   justify-content: center;
   gap: 2px;
   min-width: 0;
-  height: 20px;
-  padding: 0 3px;
+  height: 23px;
+  padding: 0 4px;
   border: 1px solid var(--border);
   border-left-width: 3px;
-  border-radius: 3px;
+  border-radius: 4px;
   background: var(--surface);
   color: var(--fg);
   font: inherit;
-  font-size: 10px;
+  font-size: 10.5px;
   line-height: 1;
+  transition: transform 140ms ease, border-color 140ms ease, background-color 140ms ease, opacity 140ms ease;
 }
 
 button.skill-chip {
@@ -348,6 +349,13 @@ button.skill-chip {
 
 button.skill-chip:hover:not(:disabled) {
   border-color: var(--primary);
+  background: var(--info-bg);
+}
+
+.skill-chip.is-inspected {
+  border-color: var(--primary);
+  background: var(--info-bg);
+  font-weight: 700;
 }
 
 .skill-chip.skill-red { border-left-color: var(--skill-red); }
@@ -356,7 +364,7 @@ button.skill-chip:hover:not(:disabled) {
 .skill-chip.skill-green { border-left-color: var(--skill-green); }
 
 .skill-chip.on-cd {
-  opacity: 0.55;
+  opacity: 0.56;
   background: var(--surface-2);
 }
 
@@ -367,7 +375,7 @@ button.skill-chip:hover:not(:disabled) {
 }
 
 .skill-chip-cd {
-  font-size: 9px;
+  font-size: 9.5px;
   font-weight: 700;
   color: var(--muted);
   flex-shrink: 0;
@@ -428,6 +436,13 @@ button.skill-chip:hover:not(:disabled) {
   align-items: center;
   gap: 5px;
   line-height: 1.35;
+  padding: 3px 5px;
+  border-radius: 4px;
+}
+
+.skill-detail-row.active {
+  background: var(--info-bg);
+  outline: 1px solid var(--primary);
 }
 
 .skill-detail-eff {
@@ -447,55 +462,38 @@ button.skill-chip:hover:not(:disabled) {
 .skill-dot.skill-blue { background: var(--skill-blue); }
 .skill-dot.skill-green { background: var(--skill-green); }
 
-.timeline-card {
-  padding: 6px 8px;
-}
-
-.tl-steps {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  overflow: hidden;
-  margin-bottom: 4px;
-}
-
-.tl-step {
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 99px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tl-step.active {
-  background: var(--primary);
-  color: var(--primary-fg);
-  border-color: var(--primary);
-  font-weight: 700;
-}
-
-.tl-arrow {
-  font-size: 10px;
-  color: var(--muted);
-  flex-shrink: 0;
-}
-
-.tl-readout {
-  height: 17px;
-  line-height: 17px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--fg);
-}
-
 .unit-ord {
   font-size: 10px;
   color: var(--muted);
   flex-shrink: 0;
+}
+
+button.unit-head-btn {
+  appearance: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+  cursor: pointer;
+  text-align: left;
+}
+
+button.unit-head-btn:hover strong {
+  color: var(--primary);
+}
+
+.unit-card {
+  transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease, background-color 180ms ease;
+}
+
+.unit-card.unit-selected {
+  border-color: var(--primary);
 }
 
 .unit-card.unit-acting {
@@ -503,10 +501,179 @@ button.skill-chip:hover:not(:disabled) {
   background: var(--info-bg);
 }
 
+.unit-card.fx-cast-red { animation: unitCastRed 360ms ease-out; }
+.unit-card.fx-cast-yellow { animation: unitCastYellow 360ms ease-out; }
+.unit-card.fx-cast-blue { animation: unitCastBlue 360ms ease-out; }
+.unit-card.fx-cast-green { animation: unitCastGreen 360ms ease-out; }
+.unit-card.fx-lunge { animation: unitLunge 260ms ease-out; }
+.unit-card.fx-buffed { animation: unitBuffed 340ms ease-out; }
+
 .skill-chip.skill-casting {
   box-shadow: 0 0 0 1px var(--primary);
   font-weight: 700;
   opacity: 1 !important;
+}
+
+.skill-chip.fx-fire {
+  animation: skillFire 380ms ease-out;
+}
+
+.unit-status-line.fx-text {
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.unit-status-line.fx-text-red { color: var(--skill-red); }
+.unit-status-line.fx-text-yellow { color: var(--skill-yellow); }
+.unit-status-line.fx-text-blue { color: var(--skill-blue); }
+.unit-status-line.fx-text-green { color: var(--skill-green); }
+
+.boss-card {
+  position: relative;
+  transition: border-color 180ms ease, transform 180ms ease;
+}
+
+.boss-card.fx-boss-hit {
+  animation: bossHit 260ms ease-out;
+}
+
+.boss-fx-line {
+  height: 16px;
+  line-height: 16px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.boss-fx-line.fx-dmg { color: var(--skill-red); }
+.boss-fx-line.fx-debuff { color: var(--skill-blue); }
+.boss-fx-line.fx-burst { color: var(--warn); }
+.boss-fx-line.fx-pop { animation: fxPop 280ms ease-out; }
+
+.battle-skill-drawer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bsk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  background: var(--surface-2);
+}
+
+.bsk-row.skill-red { border-left-color: var(--skill-red); }
+.bsk-row.skill-yellow { border-left-color: var(--skill-yellow); }
+.bsk-row.skill-blue { border-left-color: var(--skill-blue); }
+.bsk-row.skill-green { border-left-color: var(--skill-green); }
+.bsk-row.active {
+  border-color: var(--primary);
+  background: var(--info-bg);
+}
+
+.bsk-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.bsk-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.bsk-eff {
+  font-size: 10.5px;
+  color: var(--muted);
+  word-break: break-word;
+}
+
+@keyframes bossHit {
+  0% { transform: translateX(0); border-color: var(--skill-red); }
+  25% { transform: translateX(-3px); border-color: var(--skill-red); }
+  55% { transform: translateX(2.5px); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes fxPop {
+  0% { opacity: 0.25; transform: translateY(3px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes unitCastRed {
+  0% { transform: translateY(0); box-shadow: 0 0 0 2px var(--skill-red); }
+  35% { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--skill-red); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes unitCastYellow {
+  0% { transform: translateY(0); box-shadow: 0 0 0 2px var(--skill-yellow); }
+  35% { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--skill-yellow); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes unitCastBlue {
+  0% { transform: translateY(0); box-shadow: 0 0 0 2px var(--skill-blue); }
+  35% { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--skill-blue); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes unitCastGreen {
+  0% { transform: translateY(0); box-shadow: 0 0 0 2px var(--skill-green); }
+  35% { transform: translateY(-2px); box-shadow: 0 0 0 2px var(--skill-green); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes unitLunge {
+  0% { transform: translateY(0); }
+  40% { transform: translateY(-3px); }
+  100% { transform: translateY(0); }
+}
+
+@keyframes unitBuffed {
+  0% { box-shadow: 0 0 0 1px var(--skill-green); }
+  50% { box-shadow: 0 0 0 2px var(--skill-green); }
+  100% { box-shadow: none; }
+}
+
+@keyframes skillFire {
+  0% { transform: scale(1); filter: brightness(1); }
+  35% { transform: scale(1.07); filter: brightness(1.18); background: var(--info-bg); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+body.ops-mode .boss-card.fx-boss-hit,
+body.ops-mode .unit-card.fx-cast-red,
+body.ops-mode .unit-card.fx-cast-yellow,
+body.ops-mode .unit-card.fx-cast-blue,
+body.ops-mode .unit-card.fx-cast-green,
+body.ops-mode .unit-card.fx-lunge,
+body.ops-mode .unit-card.fx-buffed,
+body.ops-mode .skill-chip.fx-fire,
+body.ops-mode .boss-fx-line.fx-pop {
+  animation: none !important;
+}
+
+body.ops-mode .boss-fx-line,
+body.ops-mode .unit-status-line.fx-text {
+  color: var(--muted) !important;
 }
 
 .raid-layer-bar {
@@ -943,6 +1110,7 @@ textarea.inp {
 .bar-fill {
   height: 100%;
   background: var(--primary);
+  transition: width 260ms ease-out;
 }
 
 .bar-hp { background: var(--good); }
